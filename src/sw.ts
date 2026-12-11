@@ -521,90 +521,81 @@ self.addEventListener('fetch', (event) => {
 
 // Server-driven Web Push (VAPID): wakes the Service Worker even when all tabs/Chrome are closed
 self.addEventListener('push', (event) => {
-  const handlePush = async () => {
-    let payload: SWPushPayload & { tag?: string } = {
-      title: 'DayGrid Alarm',
-      body: 'Time for your routine!',
-      url: '/',
-    };
-    if (event.data) {
-      try {
-        payload = { ...payload, ...(event.data.json() as SWPushPayload & { tag?: string }) };
-      } catch {
-        const rawText = event.data.text();
-        payload = {
-          ...payload,
-          type: 'DEVTOOLS_PUSH',
-          title: 'DayGrid Alarm',
-          body: rawText || 'Time for your routine!',
-        };
-      }
+  let payload: SWPushPayload & { tag?: string } = {
+    title: 'DayGrid Alarm',
+    body: 'Time for your routine!',
+    url: '/',
+  };
+  if (event.data) {
+    try {
+      payload = { ...payload, ...(event.data.json() as SWPushPayload & { tag?: string }) };
+    } catch {
+      const rawText = event.data.text();
+      payload = {
+        ...payload,
+        type: 'DEVTOOLS_PUSH',
+        title: 'DayGrid Alarm',
+        body: rawText || 'Time for your routine!',
+      };
     }
+  }
 
-    const isTaskAlarm = payload.type === 'TASK_ALARM' && Boolean(payload.alertKey);
+  const title = payload.title || 'DayGrid Alarm';
+  const body = payload.body || 'Time for your routine!';
+  const safeUrl =
+    typeof payload.url === 'string' && payload.url.startsWith('/')
+      ? payload.url
+      : buildSafeTaskUrl(payload.dateKey, payload.rowId);
+  const hasTaskTarget = Boolean(payload.dateKey && payload.rowId);
+  const isCelebration = payload.type === 'COMPLETION_CELEBRATION';
 
-    if (isTaskAlarm && payload.alertKey) {
-      let db: IDBDatabase | null = null;
-      try {
-        db = await openIDB();
-        const alreadyFired = await hasNotified(db, payload.alertKey);
-        if (alreadyFired) {
-          db.close();
-          return;
-        }
-        await markNotified(db, payload.alertKey);
-      } catch {
-        // Proceed to show notification even if IDB read fails
-      } finally {
-        db?.close();
-      }
-    }
-
-    const title = payload.title || 'DayGrid Alarm';
-    const body = payload.body || 'Time for your routine!';
-    const safeUrl =
-      typeof payload.url === 'string' && payload.url.startsWith('/')
-        ? payload.url
-        : buildSafeTaskUrl(payload.dateKey, payload.rowId);
-    const hasTaskTarget = Boolean(payload.dateKey && payload.rowId);
-    const isCelebration = payload.type === 'COMPLETION_CELEBRATION';
-
-    const options: NotificationOptions & {
-      vibrate?: number[];
-      renotify?: boolean;
-      silent?: boolean;
-      actions?: Array<{ action: string; title: string }>;
-    } = {
-      body,
-      icon: '/icon-192.png',
-      badge: '/icon-192.png',
-      tag:
-        payload.tag ||
-        (isCelebration
-          ? `daysheet-celebration:${payload.dateKey || 'today'}`
-          : 'daygrid-alarm-' + Date.now()),
-      requireInteraction: !isCelebration,
-      renotify: true,
-      silent: false,
-      vibrate: isCelebration ? [200, 100, 200, 100, 400] : [400, 150, 400, 150, 400],
-      data: {
-        url: safeUrl || '/',
-        dateKey: payload.dateKey,
-        rowId: payload.rowId,
-        alertKey: payload.alertKey,
-      },
-      actions: hasTaskTarget
-        ? [
-            { action: 'open', title: 'Open DayGrid' },
-            { action: 'mark-done', title: 'Mark Done' },
-          ]
-        : [{ action: 'open', title: 'Open DayGrid' }],
-    };
-
-    await self.registration.showNotification(title, options);
+  const options: NotificationOptions & {
+    vibrate?: number[];
+    renotify?: boolean;
+    silent?: boolean;
+    actions?: Array<{ action: string; title: string }>;
+  } = {
+    body,
+    icon: '/icon-192.png',
+    badge: '/icon-192.png',
+    tag:
+      payload.tag ||
+      (isCelebration
+        ? `daysheet-celebration:${payload.dateKey || 'today'}`
+        : 'daygrid-alarm-' + Date.now()),
+    requireInteraction: !isCelebration,
+    renotify: true,
+    silent: false,
+    vibrate: isCelebration ? [200, 100, 200, 100, 400] : [400, 150, 400, 150, 400],
+    data: {
+      url: safeUrl || '/',
+      dateKey: payload.dateKey,
+      rowId: payload.rowId,
+      alertKey: payload.alertKey,
+    },
+    actions: hasTaskTarget
+      ? [
+          { action: 'open', title: 'Open DayGrid' },
+          { action: 'mark-done', title: 'Mark Done' },
+        ]
+      : [{ action: 'open', title: 'Open DayGrid' }],
   };
 
-  event.waitUntil(handlePush());
+  event.waitUntil(
+    self.registration.showNotification(title, options).then(async () => {
+      if (payload.type === 'TASK_ALARM' && payload.alertKey) {
+        let db: IDBDatabase | null = null;
+        try {
+          db = await openIDB();
+          await markNotified(db, payload.alertKey);
+        } catch {
+          // Non-fatal
+        } finally {
+          db?.close();
+        }
+      }
+    })
+  );
 });
 
 self.addEventListener('message', (event) => {

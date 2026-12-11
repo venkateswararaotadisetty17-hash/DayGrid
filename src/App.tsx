@@ -154,6 +154,7 @@ export default function App() {
   const [backgroundPushEnabled, setBackgroundPushEnabled] = useState<boolean>(() =>
     Boolean(loadWebPushSession())
   );
+  const [pushSessionVersion, setPushSessionVersion] = useState(0);
   const [testPushBusy, setTestPushBusy] = useState(false);
   const [highlightedRowId, setHighlightedRowId] = useState<string | null>(null);
   const highlightTimerRef = useRef<number | null>(null);
@@ -326,6 +327,7 @@ export default function App() {
       .then(() => {
         if (!cancelled) {
           setBackgroundPushEnabled(true);
+          setPushSessionVersion((v) => v + 1);
         }
       })
       .catch(() => {
@@ -344,30 +346,57 @@ export default function App() {
     });
   }, [showToast]);
 
-  // Debounce (500ms) & sync tasks, reminder interval, and upcoming alarms to /api/push/sync-tasks
+  // Debounce (500ms) & sync tasks, reminder interval, and upcoming alarms to /api/push/sync-tasks,
+  // and immediately flush with keepalive if the user locks/closes the app before the debounce finishes.
   useEffect(() => {
     if (!backgroundPushEnabled) return;
 
-    const timer = window.setTimeout(() => {
+    const flushSync = (keepalive = false) => {
+      const todayKey = getTodayKey();
+      const todayRows = dateKey === todayKey ? rows : loadDaySchedule(todayKey);
       const alarms = buildUpcomingPushAlarms(
         (dKey) => (dKey === dateKey ? rows : loadDaySchedule(dKey)),
         leadMinutes,
         alarmEnabled,
         endTimeAlarmEnabled
       );
-      void syncTasksToPushServer({
-        tasks: rows,
-        reminderMode: `${leadMinutes}m`,
-        date: dateKey,
-        alarmEnabled,
-        endTimeAlarmEnabled,
-        alarms,
-      });
-    }, 500);
+      void syncTasksToPushServer(
+        {
+          tasks: todayRows,
+          reminderMode: `${leadMinutes}m`,
+          date: todayKey,
+          alarmEnabled,
+          endTimeAlarmEnabled,
+          alarms,
+        },
+        { keepalive }
+      );
+    };
 
-    return () => window.clearTimeout(timer);
+    const timer = window.setTimeout(() => flushSync(false), 500);
+
+    const handlePageHide = () => {
+      window.clearTimeout(timer);
+      flushSync(true);
+    };
+    const handleVisibilityHidden = () => {
+      if (document.visibilityState === 'hidden') {
+        window.clearTimeout(timer);
+        flushSync(true);
+      }
+    };
+
+    window.addEventListener('pagehide', handlePageHide);
+    document.addEventListener('visibilitychange', handleVisibilityHidden);
+
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener('pagehide', handlePageHide);
+      document.removeEventListener('visibilitychange', handleVisibilityHidden);
+    };
   }, [
     backgroundPushEnabled,
+    pushSessionVersion,
     alarmEnabled,
     leadMinutes,
     endTimeAlarmEnabled,
@@ -946,6 +975,22 @@ export default function App() {
       });
       setNotificationPermission(Notification.permission);
       setBackgroundPushEnabled(true);
+      const todayKey = getTodayKey();
+      const todayRows = dateKey === todayKey ? rows : loadDaySchedule(todayKey);
+      const alarms = buildUpcomingPushAlarms(
+        (dKey) => (dKey === dateKey ? rows : loadDaySchedule(dKey)),
+        leadMinutes,
+        alarmEnabled,
+        endTimeAlarmEnabled
+      );
+      void syncTasksToPushServer({
+        tasks: todayRows,
+        reminderMode: `${leadMinutes}m`,
+        date: todayKey,
+        alarmEnabled,
+        endTimeAlarmEnabled,
+        alarms,
+      });
       showToast('Lock your screen now — Test notification arriving in 5 seconds.', {
         tone: 'success',
       });
@@ -962,7 +1007,7 @@ export default function App() {
     } finally {
       setTestPushBusy(false);
     }
-  }, [dateKey, leadMinutes, rows, showToast, testPushBusy]);
+  }, [alarmEnabled, dateKey, endTimeAlarmEnabled, leadMinutes, rows, showToast, testPushBusy]);
 
   const handleStopAlarm = useCallback(() => {
     stopLoudAlarm();

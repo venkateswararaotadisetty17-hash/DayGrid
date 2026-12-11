@@ -37,6 +37,8 @@ interface DevicePushRecord {
   timezone: string;
   timezoneOffsetMinutes: number;
   reminderMode: string;
+  alarmEnabled: boolean;
+  endTimeAlarmEnabled: boolean;
   dateKey: string;
   tasks: SyncedTaskSnapshot[];
   alarms: ScheduledPushAlarm[];
@@ -51,6 +53,8 @@ interface PersistedDevicePushRecord {
   timezone: string;
   timezoneOffsetMinutes: number;
   reminderMode: string;
+  alarmEnabled?: boolean;
+  endTimeAlarmEnabled?: boolean;
   dateKey: string;
   tasks: SyncedTaskSnapshot[];
   alarms: ScheduledPushAlarm[];
@@ -65,10 +69,11 @@ interface PersistedPushStore {
   devices: PersistedDevicePushRecord[];
 }
 
-const PORT = 3000;
+const PORT = Number(process.env.PORT) || 3000;
 const IS_PROD = process.env.NODE_ENV === 'production';
 const DATA_DIR = path.resolve(process.cwd(), 'data');
 const PUSH_STORE_PATH = path.resolve(DATA_DIR, 'push-store.json');
+const VAPID_STORE_PATH = path.resolve(DATA_DIR, 'vapid-keys.json');
 const MAX_DEVICES = 2000;
 const MAX_ALARMS_PER_DEVICE = 100;
 const DISPATCH_INTERVAL_MS = 15_000; // 15-second continuous server-side push tick loop
@@ -77,15 +82,13 @@ const MAX_LOOKAHEAD_MS = 72 * 60 * 60 * 1000; // 72 hours
 const SENT_KEY_RETENTION_MS = 48 * 60 * 60 * 1000; // 48 hours
 const MAX_TEST_DELAY_MS = 15_000;
 
-// Critical Android Doze / mobile lock-screen wake-up delivery headers for Web Push (FCM / APNs)
+// Critical Android Doze / mobile lock-screen wake-up delivery options for Web Push (FCM / APNs).
+// Note: web-push maps top-level TTL, urgency, and topic directly to HTTP headers
+// (`TTL: 86400`, `Urgency: high`, `Topic: daygrid-reminder`) and rejects duplicating them in `headers`.
 const HIGH_PRIORITY_PUSH_OPTIONS: webpush.RequestOptions = {
   TTL: 86400,
   urgency: 'high',
-  headers: {
-    Urgency: 'high',
-    TTL: '86400',
-    Topic: 'daygrid-reminder',
-  },
+  topic: 'daygrid-reminder',
 };
 
 const ALLOWED_PUSH_EXACT_HOSTS = new Set([
@@ -199,6 +202,40 @@ function format12h(hhmm: string): string {
   const suffix = h24 >= 12 ? 'PM' : 'AM';
   const h12 = h24 % 12 === 0 ? 12 : h24 % 12;
   return `${h12}:${mStr} ${suffix}`;
+}
+
+function getLocalDateKeyForTimezone(
+  epochMs: number,
+  timeZone?: string,
+  timezoneOffsetMinutes?: number
+): string {
+  if (timeZone && timeZone !== 'UTC') {
+    try {
+      const parts = new Intl.DateTimeFormat('en-US', {
+        timeZone,
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+      }).formatToParts(new Date(epochMs));
+      const y = parts.find((p) => p.type === 'year')?.value;
+      const m = parts.find((p) => p.type === 'month')?.value;
+      const d = parts.find((p) => p.type === 'day')?.value;
+      if (y && m && d) {
+        return `${y}-${m}-${d}`;
+      }
+    } catch {
+      // Fall through to offset minutes
+    }
+  }
+  const offsetMs =
+    typeof timezoneOffsetMinutes === 'number' && Number.isFinite(timezoneOffsetMinutes)
+      ? timezoneOffsetMinutes * 60_000
+      : 0;
+  const shifted = new Date(epochMs - offsetMs);
+  const y = shifted.getUTCFullYear();
+  const m = String(shifted.getUTCMonth() + 1).padStart(2, '0');
+  const d = String(shifted.getUTCDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
 }
 
 function computeZonedEpochMs(
@@ -353,23 +390,59 @@ function configureVapid(): { publicKey: string; ephemeral: boolean } {
       return { publicKey: envPublic, ephemeral: false };
     } catch (err) {
       console.warn(
-        '[DayGrid Push] Invalid VAPID_PUBLIC_KEY/VAPID_PRIVATE_KEY in environment; falling back to ephemeral VAPID keys.',
+        '[DayGrid Push] Invalid VAPID_PUBLIC_KEY/VAPID_PRIVATE_KEY in environment; checking persisted disk keys.',
         err instanceof Error ? err.message : ''
       );
     }
-  } else {
-    console.warn(
-      '[DayGrid Push] VAPID_PUBLIC_KEY or VAPID_PRIVATE_KEY is missing from environment. Using ephemeral VAPID keys — set both env vars in production so push subscriptions survive restarts.'
-    );
+  }
+
+  // Load persisted VAPID keys from ./data/vapid-keys.json so subscriptions survive restarts
+  try {
+    if (!fs.existsSync(DATA_DIR)) {
+      fs.mkdirSync(DATA_DIR, { recursive: true });
+    }
+    if (VAPID_STORE_PATH.startsWith(DATA_DIR + path.sep) && fs.existsSync(VAPID_STORE_PATH)) {
+      const saved = JSON.parse(fs.readFileSync(VAPID_STORE_PATH, 'utf8')) as {
+        publicKey?: string;
+        privateKey?: string;
+      };
+      if (
+        typeof saved.publicKey === 'string' &&
+        saved.publicKey.length > 30 &&
+        typeof saved.privateKey === 'string' &&
+        saved.privateKey.length > 20
+      ) {
+        webpush.setVapidDetails(envSubject, saved.publicKey, saved.privateKey);
+        return { publicKey: saved.publicKey, ephemeral: false };
+      }
+    }
+  } catch {
+    // Generate fresh keys below
   }
 
   const generated = webpush.generateVAPIDKeys();
   webpush.setVapidDetails(envSubject, generated.publicKey, generated.privateKey);
+  try {
+    if (!fs.existsSync(DATA_DIR)) {
+      fs.mkdirSync(DATA_DIR, { recursive: true });
+    }
+    if (VAPID_STORE_PATH.startsWith(DATA_DIR + path.sep)) {
+      fs.writeFileSync(
+        VAPID_STORE_PATH,
+        JSON.stringify({ publicKey: generated.publicKey, privateKey: generated.privateKey }, null, 2),
+        { encoding: 'utf8', mode: 0o600 }
+      );
+      return { publicKey: generated.publicKey, ephemeral: false };
+    }
+  } catch {
+    // Non-fatal if disk is read-only
+  }
   return { publicKey: generated.publicKey, ephemeral: true };
 }
 
 const vapid = configureVapid();
 const devices = new Map<string, DevicePushRecord>();
+const inFlightReminders = new Set<string>();
 
 function ensureDataDir(): void {
   if (!fs.existsSync(DATA_DIR)) {
@@ -391,6 +464,8 @@ function savePushStoreToDisk(): void {
         timezone: rec.timezone,
         timezoneOffsetMinutes: rec.timezoneOffsetMinutes,
         reminderMode: rec.reminderMode,
+        alarmEnabled: rec.alarmEnabled,
+        endTimeAlarmEnabled: rec.endTimeAlarmEnabled,
         dateKey: rec.dateKey,
         tasks: rec.tasks,
         alarms: rec.alarms,
@@ -452,6 +527,8 @@ function loadPushStoreFromDisk(): void {
         timezone: sanitizeTimezone(item.timezone),
         timezoneOffsetMinutes: sanitizeTimezoneOffset(item.timezoneOffsetMinutes),
         reminderMode: clampString(item.reminderMode, 16, '1m'),
+        alarmEnabled: item.alarmEnabled !== false,
+        endTimeAlarmEnabled: Boolean(item.endTimeAlarmEnabled),
         dateKey: clampString(item.dateKey, 16),
         tasks: Array.isArray(item.tasks) ? item.tasks.slice(0, MAX_ALARMS_PER_DEVICE) : [],
         alarms: Array.isArray(item.alarms) ? item.alarms.slice(0, MAX_ALARMS_PER_DEVICE) : [],
@@ -510,7 +587,7 @@ async function sendWebPush(
   deviceId: string,
   record: DevicePushRecord,
   payload: Record<string, unknown>
-): Promise<{ ok: boolean; expired?: boolean }> {
+): Promise<{ ok: boolean; expired?: boolean; errorMessage?: string }> {
   try {
     await webpush.sendNotification(
       record.subscription,
@@ -523,12 +600,15 @@ async function sendWebPush(
       typeof err === 'object' && err !== null && 'statusCode' in err
         ? Number((err as { statusCode?: unknown }).statusCode)
         : 0;
+    const errorMessage = err instanceof Error ? err.message : String(err);
     if (statusCode === 404 || statusCode === 410) {
       devices.delete(deviceId);
       savePushStoreToDisk();
-      return { ok: false, expired: true };
+      console.log(`[DayGrid Push] Purged expired subscription (${statusCode}) for device ${deviceId.slice(0, 8)}`);
+      return { ok: false, expired: true, errorMessage };
     }
-    return { ok: false };
+    console.error(`[DayGrid Push] Push delivery failed (status ${statusCode || 'network'}):`, errorMessage);
+    return { ok: false, errorMessage };
   }
 }
 
@@ -608,14 +688,43 @@ async function runPushDispatchCycle(): Promise<void> {
       }
     }
 
+    // Roll over daily routine alarms into the user's current local date if the app stays closed past midnight
+    if (record.alarmEnabled && record.tasks.length > 0) {
+      const userTodayKey = getLocalDateKeyForTimezone(
+        now,
+        record.timezone,
+        record.timezoneOffsetMinutes
+      );
+      const hasAlarmsForUserToday = record.alarms.some((a) => a.dateKey === userTodayKey);
+      if (!hasAlarmsForUserToday && record.dateKey !== userTodayKey) {
+        const freshRoutineTasks = record.tasks.map((t) => ({ ...t, done: false }));
+        const rolledAlarms = buildAlarmsFromTasks(
+          freshRoutineTasks,
+          userTodayKey,
+          record.reminderMode,
+          record.timezone,
+          record.timezoneOffsetMinutes,
+          record.endTimeAlarmEnabled
+        );
+        if (rolledAlarms.length > 0) {
+          record.dateKey = userTodayKey;
+          record.alarms = [
+            ...record.alarms.filter((a) => a.triggerAtMs >= now - DISPATCH_GRACE_WINDOW_MS),
+            ...rolledAlarms,
+          ].slice(0, MAX_ALARMS_PER_DEVICE);
+          storeChanged = true;
+        }
+      }
+    }
+
     for (const alarm of record.alarms) {
       const reminderHash = hashReminderId(alarm.alertKey);
-      if (record.sentReminders.has(reminderHash)) continue;
+      const inFlightKey = `${deviceId}:${reminderHash}`;
+      if (record.sentReminders.has(reminderHash) || inFlightReminders.has(inFlightKey)) continue;
       if (now < alarm.triggerAtMs) continue;
       if (now > alarm.triggerAtMs + DISPATCH_GRACE_WINDOW_MS) continue;
 
-      record.sentReminders.set(reminderHash, now);
-      storeChanged = true;
+      inFlightReminders.add(inFlightKey);
 
       const pushPayload = {
         type: 'TASK_ALARM',
@@ -633,17 +742,26 @@ async function runPushDispatchCycle(): Promise<void> {
       };
 
       tasks.push(
-        sendWebPush(deviceId, record, pushPayload).then(() => undefined)
+        sendWebPush(deviceId, record, pushPayload)
+          .then((result) => {
+            if (result.ok) {
+              record.sentReminders.set(reminderHash, Date.now());
+              storeChanged = true;
+            }
+          })
+          .finally(() => {
+            inFlightReminders.delete(inFlightKey);
+          })
       );
     }
   }
 
-  if (storeChanged) {
-    savePushStoreToDisk();
-  }
-
   if (tasks.length > 0) {
     await Promise.allSettled(tasks);
+  }
+
+  if (storeChanged) {
+    savePushStoreToDisk();
   }
 }
 
@@ -723,6 +841,8 @@ async function startServer(): Promise<void> {
       timezone,
       timezoneOffsetMinutes,
       reminderMode: '1m',
+      alarmEnabled: true,
+      endTimeAlarmEnabled: false,
       dateKey: '',
       tasks: [],
       alarms: [],
@@ -801,6 +921,8 @@ async function startServer(): Promise<void> {
     }
 
     record.reminderMode = reminderMode;
+    record.alarmEnabled = alarmEnabled;
+    record.endTimeAlarmEnabled = endTimeAlarmEnabled;
     record.dateKey = dateKey;
     record.tasks = sanitizedTasks;
     record.alarms = mergedAlarms;

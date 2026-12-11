@@ -188,43 +188,64 @@ async function registerSubscriptionWithServer(
   return session;
 }
 
+let inFlightSubscribePromise: Promise<WebPushSession> | null = null;
+
 /**
  * Ensures the browser has an active PushManager subscription synced with the DayGrid backend.
- * When `requestPermissionIfDefault` is false, it runs silently only if permission is already granted.
+ * Deduplicates concurrent calls so parallel subscribe requests can never race and overwrite tokens.
  */
 export async function ensurePushSubscription(
   requestPermissionIfDefault = true
 ): Promise<WebPushSession> {
-  if (!isWebPushSupported()) {
-    throw new Error('Web Push is not supported in this browser.');
+  if (inFlightSubscribePromise) {
+    return inFlightSubscribePromise;
   }
 
-  let permission = Notification.permission;
-  if (permission === 'default' && requestPermissionIfDefault) {
-    permission = await Notification.requestPermission();
-  }
-  if (permission !== 'granted') {
-    throw new Error('Please allow browser notifications to enable background push.');
-  }
+  const run = async (): Promise<WebPushSession> => {
+    if (!isWebPushSupported()) {
+      throw new Error('Web Push is not supported in this browser.');
+    }
 
-  const vapidPublicKey = await fetchServerVapidKey();
-  const registration = await navigator.serviceWorker.ready;
-  const existingSession = loadWebPushSession();
+    let permission = Notification.permission;
+    if (permission === 'default' && requestPermissionIfDefault) {
+      permission = await Notification.requestPermission();
+    }
+    if (permission !== 'granted') {
+      throw new Error('Please allow browser notifications to enable background push.');
+    }
 
-  let subscription = await registration.pushManager.getSubscription();
-  if (subscription && existingSession && existingSession.vapidPublicKey !== vapidPublicKey) {
-    await subscription.unsubscribe().catch(() => undefined);
-    subscription = null;
-  }
+    setUserOptOutOfPush(false);
+    const vapidPublicKey = await fetchServerVapidKey();
+    const existingReg = await navigator.serviceWorker.getRegistration('/');
+    if (!existingReg) {
+      await navigator.serviceWorker.register('/sw.js', {
+        scope: '/',
+        updateViaCache: 'none',
+      });
+    }
+    const registration = await navigator.serviceWorker.ready;
+    const existingSession = loadWebPushSession();
 
-  if (!subscription) {
-    subscription = await registration.pushManager.subscribe({
-      userVisibleOnly: true,
-      applicationServerKey: urlBase64ToUint8Array(vapidPublicKey),
-    });
-  }
+    let subscription = await registration.pushManager.getSubscription();
+    if (subscription && existingSession && existingSession.vapidPublicKey !== vapidPublicKey) {
+      await subscription.unsubscribe().catch(() => undefined);
+      subscription = null;
+    }
 
-  return registerSubscriptionWithServer(subscription, existingSession?.authToken);
+    if (!subscription) {
+      subscription = await registration.pushManager.subscribe({
+        userVisibleOnly: true,
+        applicationServerKey: urlBase64ToUint8Array(vapidPublicKey),
+      });
+    }
+
+    return registerSubscriptionWithServer(subscription, existingSession?.authToken);
+  };
+
+  inFlightSubscribePromise = run().finally(() => {
+    inFlightSubscribePromise = null;
+  });
+  return inFlightSubscribePromise;
 }
 
 export async function subscribeToBackgroundPush(): Promise<WebPushSession> {
@@ -276,9 +297,10 @@ export function buildUpcomingPushAlarms(
   const now = Date.now();
   const todayKey = getTodayKey();
   const tomorrowKey = shiftDateKey(todayKey, 1);
+  const dayAfterKey = shiftDateKey(todayKey, 2);
   const alarms: SyncPushAlarmPayload[] = [];
 
-  for (const dateKey of [todayKey, tomorrowKey]) {
+  for (const dateKey of [todayKey, tomorrowKey, dayAfterKey]) {
     const rows = loadDay(dateKey);
     for (const row of rows) {
       if (row.done) continue;
@@ -333,7 +355,8 @@ export function buildUpcomingPushAlarms(
 }
 
 export async function syncTasksToPushServer(
-  payload: SyncTasksPayload
+  payload: SyncTasksPayload,
+  options?: { keepalive?: boolean }
 ): Promise<{ synced: number } | null> {
   if (!isWebPushSupported()) return null;
   let session = loadWebPushSession();
@@ -354,6 +377,7 @@ export async function syncTasksToPushServer(
   const postSync = (activeSession: WebPushSession) =>
     fetch('/api/push/sync-tasks', {
       method: 'POST',
+      keepalive: Boolean(options?.keepalive),
       headers: {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${activeSession.authToken}`,

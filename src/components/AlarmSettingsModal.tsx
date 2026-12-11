@@ -391,7 +391,60 @@ export function AlarmSettingsModal({
             </div>
           </div>
 
-          {/* 2. Built-in Ringtones (5 Web Audio API tones) */}
+          {/* 2. Lock-Screen OS Push Notifications & 5-Second Test */}
+          {notificationPermission !== 'unsupported' && (
+            <div className="rounded-xl border border-blue-200/80 dark:border-blue-900/60 bg-blue-50/40 dark:bg-blue-950/20 p-3.5 space-y-2.5">
+              <div className="flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2 min-w-0">
+                  <Bell className="w-4 h-4 text-[#2563EB] dark:text-blue-400 shrink-0" />
+                  <div className="min-w-0">
+                    <p className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                      Lock-Screen OS Push Notifications
+                    </p>
+                    <p className="text-[11px] text-slate-600 dark:text-slate-300">
+                      {notificationPermission === 'granted'
+                        ? 'Active — fires on your lock screen even when the app is closed or screen is off'
+                        : notificationPermission === 'denied'
+                          ? 'Blocked in browser site settings — enable notifications for this site to receive lock-screen alerts'
+                          : 'Allow once to wake your lock screen with real-time OS push notifications'}
+                    </p>
+                  </div>
+                </div>
+                {notificationPermission !== 'granted' && (
+                  <button
+                    type="button"
+                    onClick={onRequestOSNotifications}
+                    className="h-8 px-3 rounded-lg text-xs font-semibold bg-[#2563EB] hover:bg-blue-700 text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    {notificationPermission === 'denied' ? 'Blocked' : 'Allow'}
+                  </button>
+                )}
+              </div>
+
+              {notificationPermission !== 'denied' && (
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-blue-200/60 dark:border-blue-900/50">
+                  <p className="text-[11px] text-slate-600 dark:text-slate-400">
+                    Sends a 5-second delayed push so you can lock your phone and verify delivery.
+                  </p>
+                  <button
+                    type="button"
+                    disabled={testPushBusy}
+                    onClick={onTestLockScreenPush}
+                    className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg text-xs font-semibold bg-[#2563EB] hover:bg-blue-700 disabled:opacity-60 text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <Smartphone className="w-3.5 h-3.5" />
+                    <span>
+                      {testPushBusy
+                        ? 'Sending in 5s...'
+                        : 'Test Notification (Lock Screen)'}
+                    </span>
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* 3. Built-in Ringtones (5 Web Audio API tones) */}
           <div className="space-y-2">
             <div className="flex items-center justify-between">
               <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
@@ -690,59 +743,6 @@ export function AlarmSettingsModal({
                 />
               </button>
             </div>
-
-            {/* OS Browser Notifications Permission & Lock-Screen Test */}
-            {notificationPermission !== 'unsupported' && (
-              <div className="space-y-2.5 pt-2 border-t border-slate-100 dark:border-slate-800">
-                <div className="flex items-center justify-between gap-3">
-                  <div className="flex items-center gap-2 min-w-0">
-                    <Bell className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400 shrink-0" />
-                    <div>
-                      <p className="text-xs font-semibold text-slate-800 dark:text-slate-200">
-                        Lock-Screen OS Push Notifications
-                      </p>
-                      <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                        {notificationPermission === 'granted'
-                          ? 'Active automatically — wakes your lock screen even when DayGrid is closed'
-                          : notificationPermission === 'denied'
-                            ? 'Blocked in browser site settings (in-app alarm still works)'
-                            : 'Allow once to receive real-time lock-screen & closed-app push alerts'}
-                      </p>
-                    </div>
-                  </div>
-                  {notificationPermission !== 'granted' && (
-                    <button
-                      type="button"
-                      onClick={onRequestOSNotifications}
-                      className="h-8 px-3 rounded-lg text-xs font-semibold bg-blue-50 dark:bg-blue-950/70 text-[#1D4ED8] dark:text-blue-300 hover:bg-blue-100 dark:hover:bg-blue-900/70 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                    >
-                      {notificationPermission === 'denied' ? 'Blocked' : 'Allow'}
-                    </button>
-                  )}
-                </div>
-
-                {notificationPermission !== 'denied' && (
-                  <div className="flex flex-wrap items-center justify-between gap-2 pl-5">
-                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                      Schedules a 5-second delayed push so you can lock your screen and verify.
-                    </p>
-                    <button
-                      type="button"
-                      disabled={testPushBusy}
-                      onClick={onTestLockScreenPush}
-                      className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg text-xs font-semibold bg-blue-50 dark:bg-blue-950/70 text-[#1D4ED8] dark:text-blue-300 hover:bg-blue-100 dark:hover:bg-blue-900/70 disabled:opacity-60 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                    >
-                      <Smartphone className="w-3.5 h-3.5" />
-                      <span>
-                        {testPushBusy
-                          ? 'Sending in 5s...'
-                          : 'Test Notification (Lock Screen)'}
-                      </span>
-                    </button>
-                  </div>
-                )}
-              </div>
-            )}
           </div>
         </div>
 
