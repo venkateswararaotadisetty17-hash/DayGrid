@@ -966,10 +966,15 @@ async function startServer(): Promise<void> {
   }, DISPATCH_INTERVAL_MS);
   timer.unref();
 
-  // Ensure PWA manifest files always serve with the standard application/manifest+json Content-Type
+  // Ensure manifest Content-Type and no-cache headers for sw.js & HTML shell
   app.use((req: Request, res: Response, next) => {
     if (req.path.endsWith('.webmanifest')) {
       res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-cache');
+    } else if (req.path === '/sw.js' || req.path === '/index.html' || req.path === '/') {
+      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+      res.setHeader('Pragma', 'no-cache');
+      res.setHeader('Expires', '0');
     }
     next();
   });
@@ -979,13 +984,24 @@ async function startServer(): Promise<void> {
     app.use(
       express.static(distDir, {
         setHeaders: (res, filePath) => {
-          if (filePath.endsWith('.webmanifest')) {
+          const normalized = filePath.replace(/\\/g, '/');
+          if (normalized.endsWith('.webmanifest')) {
             res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
+            res.setHeader('Cache-Control', 'no-cache');
+          } else if (normalized.endsWith('/sw.js') || normalized.endsWith('/index.html')) {
+            res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+            res.setHeader('Pragma', 'no-cache');
+            res.setHeader('Expires', '0');
+          } else if (normalized.includes('/assets/')) {
+            res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
           }
         },
       })
     );
     app.get(/^(?!\/api\/).*/, (_req: Request, res: Response) => {
+      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+      res.setHeader('Pragma', 'no-cache');
+      res.setHeader('Expires', '0');
       res.sendFile(path.join(distDir, 'index.html'));
     });
   } else {

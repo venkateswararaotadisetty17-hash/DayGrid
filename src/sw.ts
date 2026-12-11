@@ -1,7 +1,10 @@
 /// <reference lib="webworker" />
 
+declare const __DAYGRID_BUILD_VERSION__: string | undefined;
+
 declare const self: ServiceWorkerGlobalScope & {
   __WB_MANIFEST: Array<{ url: string; revision: string | null } | string>;
+  __WB_MANIFEST_VERSION?: string;
   TimestampTrigger?: new (timestamp: number) => unknown;
 };
 
@@ -42,7 +45,11 @@ interface SWPushPayload {
   url?: string;
 }
 
-const CACHE_NAME = 'daygrid-offline-v5';
+const BUILD_VERSION =
+  typeof __DAYGRID_BUILD_VERSION__ === 'string' && __DAYGRID_BUILD_VERSION__
+    ? __DAYGRID_BUILD_VERSION__
+    : self.__WB_MANIFEST_VERSION || new Date().toISOString().slice(0, 10);
+const CACHE_NAME = `daygrid-shell-${BUILD_VERSION}`;
 const IDB_NAME = 'DaySheetOfflineDB';
 const IDB_VERSION = 2;
 const STORE_SCHEDULES = 'schedules';
@@ -50,6 +57,7 @@ const STORE_SETTINGS = 'settings';
 const STORE_NOTIFIED = 'notified';
 const STORE_RINGTONES = 'ringtones';
 const DEFAULT_MISSED_GRACE_MS = 2 * 60 * 60 * 1000; // 2 hours
+const NAV_NETWORK_TIMEOUT_MS = 3000;
 
 // Extract precache URLs injected by vite-plugin-pwa (falls back cleanly in dev)
 const PRECACHE_ENTRIES = (self.__WB_MANIFEST || []).map((entry) =>
@@ -64,8 +72,6 @@ const CORE_ASSETS = Array.from(
     '/icon.svg',
     '/icon-192.png',
     '/icon-512.png',
-    '/pwa-192x192.png',
-    '/pwa-512x512.png',
     ...PRECACHE_ENTRIES,
   ])
 );
@@ -450,6 +456,14 @@ async function syncBackgroundNotifications(
   }
 }
 
+function fetchWithTimeout(request: Request, timeoutMs: number): Promise<Response> {
+  const controller = new AbortController();
+  const timerId = setTimeout(() => controller.abort(), timeoutMs);
+  return fetch(request, { signal: controller.signal }).finally(() => {
+    clearTimeout(timerId);
+  });
+}
+
 self.addEventListener('install', (event) => {
   event.waitUntil(
     caches
@@ -472,7 +486,7 @@ self.addEventListener('activate', (event) => {
       .then((keys) =>
         Promise.all(
           keys
-            .filter((key) => key !== CACHE_NAME)
+            .filter((key) => key.startsWith('daygrid-') && key !== CACHE_NAME)
             .map((staleKey) => caches.delete(staleKey))
         )
       )
@@ -481,7 +495,7 @@ self.addEventListener('activate', (event) => {
   );
 });
 
-// Network-first with cache fallback for WebAPK standalone eligibility (never cache /api/*)
+// Network-First (3s timeout) for HTML navigations, Stale-While-Revalidate for /assets/*, NEVER cache /api/*
 self.addEventListener('fetch', (event) => {
   const { request } = event;
   if (request.method !== 'GET') return;
@@ -489,10 +503,15 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
   if (url.pathname.startsWith('/api/')) return;
+  if (url.pathname === '/sw.js') return;
 
-  if (request.mode === 'navigate') {
+  const acceptHeader = request.headers.get('accept') || '';
+  const isHtmlNavigation =
+    request.mode === 'navigate' || acceptHeader.includes('text/html');
+
+  if (isHtmlNavigation) {
     event.respondWith(
-      fetch(request)
+      fetchWithTimeout(new Request(request, { cache: 'no-store' }), NAV_NETWORK_TIMEOUT_MS)
         .then((response) => {
           if (response.ok) {
             const clone = response.clone();
@@ -508,8 +527,28 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
+  // Hashed static assets (/assets/*): Stale-While-Revalidate for instant offline + seamless updates
+  if (url.pathname.startsWith('/assets/')) {
+    event.respondWith(
+      caches.open(CACHE_NAME).then(async (cache) => {
+        const cached = await cache.match(request);
+        const networkPromise = fetch(request)
+          .then((response) => {
+            if (response.ok && response.type === 'basic') {
+              void cache.put(request, response.clone());
+            }
+            return response;
+          })
+          .catch(() => cached || Response.error());
+        return cached || networkPromise;
+      })
+    );
+    return;
+  }
+
+  // Other static files (manifest, icons): Network-First with cache fallback
   event.respondWith(
-    fetch(request)
+    fetchWithTimeout(request, NAV_NETWORK_TIMEOUT_MS)
       .then((response) => {
         if (response.ok && response.type === 'basic') {
           const clone = response.clone();

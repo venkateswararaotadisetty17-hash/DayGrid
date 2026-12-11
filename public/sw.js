@@ -1,5 +1,7 @@
-/* DayGrid Service Worker — Installability (install/activate/fetch) + Web Push (push/notificationclick) */
-const CACHE_NAME = 'daygrid-offline-v5';
+/* DayGrid Service Worker — Auto-Updating App Shell + Web Push (VAPID) */
+const CACHE_NAME =
+  'daygrid-shell-' +
+  (self.__WB_MANIFEST_VERSION || '2026-12-11-r1');
 const IDB_NAME = 'DaySheetOfflineDB';
 const IDB_VERSION = 2;
 const STORE_SCHEDULES = 'schedules';
@@ -7,16 +9,15 @@ const STORE_SETTINGS = 'settings';
 const STORE_NOTIFIED = 'notified';
 const STORE_RINGTONES = 'ringtones';
 const DEFAULT_MISSED_GRACE_MS = 2 * 60 * 60 * 1000;
+const NAV_NETWORK_TIMEOUT_MS = 3000;
 
 const CORE_ASSETS = [
   '/',
   '/index.html',
   '/manifest.webmanifest',
-  '/icon.svg',
   '/icon-192.png',
   '/icon-512.png',
-  '/pwa-192x192.png',
-  '/pwa-512x512.png',
+  '/icon.svg',
 ];
 
 function openIDB() {
@@ -358,6 +359,14 @@ async function syncBackgroundNotifications(
   }
 }
 
+function fetchWithTimeout(request, timeoutMs) {
+  const controller = new AbortController();
+  const timerId = setTimeout(() => controller.abort(), timeoutMs);
+  return fetch(request, { signal: controller.signal }).finally(() => {
+    clearTimeout(timerId);
+  });
+}
+
 self.addEventListener('install', (event) => {
   event.waitUntil(
     caches
@@ -379,7 +388,9 @@ self.addEventListener('activate', (event) => {
       .keys()
       .then((keys) =>
         Promise.all(
-          keys.filter((key) => key !== CACHE_NAME).map((staleKey) => caches.delete(staleKey))
+          keys
+            .filter((key) => key.startsWith('daygrid-') && key !== CACHE_NAME)
+            .map((staleKey) => caches.delete(staleKey))
         )
       )
       .then(() => self.clients.claim())
@@ -387,7 +398,7 @@ self.addEventListener('activate', (event) => {
   );
 });
 
-// Network-first with cache fallback for WebAPK standalone eligibility (bypasses /api/*)
+// Network-First (3s timeout) for HTML navigations, Stale-While-Revalidate for /assets/*, NEVER cache /api/*
 self.addEventListener('fetch', (event) => {
   const { request } = event;
   if (request.method !== 'GET') return;
@@ -395,10 +406,15 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
   if (url.pathname.startsWith('/api/')) return;
+  if (url.pathname === '/sw.js') return;
 
-  if (request.mode === 'navigate') {
+  const acceptHeader = request.headers.get('accept') || '';
+  const isHtmlNavigation =
+    request.mode === 'navigate' || acceptHeader.includes('text/html');
+
+  if (isHtmlNavigation) {
     event.respondWith(
-      fetch(request)
+      fetchWithTimeout(new Request(request, { cache: 'no-store' }), NAV_NETWORK_TIMEOUT_MS)
         .then((response) => {
           if (response.ok) {
             const clone = response.clone();
@@ -414,8 +430,28 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
+  // Hashed static assets (/assets/*): Stale-While-Revalidate for instant offline + seamless updates
+  if (url.pathname.startsWith('/assets/')) {
+    event.respondWith(
+      caches.open(CACHE_NAME).then(async (cache) => {
+        const cached = await cache.match(request);
+        const networkPromise = fetch(request)
+          .then((response) => {
+            if (response.ok && response.type === 'basic') {
+              cache.put(request, response.clone());
+            }
+            return response;
+          })
+          .catch(() => cached || Response.error());
+        return cached || networkPromise;
+      })
+    );
+    return;
+  }
+
+  // Other static files (manifest, icons): Network-First with cache fallback
   event.respondWith(
-    fetch(request)
+    fetchWithTimeout(request, NAV_NETWORK_TIMEOUT_MS)
       .then((response) => {
         if (response.ok && response.type === 'basic') {
           const clone = response.clone();

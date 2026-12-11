@@ -49,6 +49,7 @@ import {
   sendCelebrationPush,
   syncTasksToPushServer,
 } from './lib/pushNotifications';
+import { onServiceWorkerUpdated } from './lib/swUpdate';
 import {
   cloneRowsUnchecked,
   computeCurrentStreak,
@@ -426,6 +427,13 @@ export default function App() {
       cancelled = true;
     };
   }, [notificationPermission, alarmEnabled]);
+
+  // Show sleek update toast when a freshly deployed Service Worker takes control
+  useEffect(() => {
+    return onServiceWorkerUpdated(() => {
+      showToast('DayGrid updated with new features!', { tone: 'success' });
+    });
+  }, [showToast]);
 
   // Debounce (500ms) & sync tasks, reminder interval, and upcoming alarms to /api/push/sync-tasks
   useEffect(() => {
