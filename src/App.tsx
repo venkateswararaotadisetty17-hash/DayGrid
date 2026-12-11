@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { BellRing, X } from 'lucide-react';
 import { AlarmBanner } from './components/AlarmBanner';
 import { AlarmSettingsModal } from './components/AlarmSettingsModal';
 import { AnalyticsHeader } from './components/AnalyticsHeader';
@@ -47,6 +46,7 @@ import {
   isWebPushSupported,
   loadWebPushSession,
   sendCelebrationPush,
+  sendDelayedTestNotification,
   syncTasksToPushServer,
 } from './lib/pushNotifications';
 import { onServiceWorkerUpdated } from './lib/swUpdate';
@@ -154,11 +154,9 @@ export default function App() {
   const [backgroundPushEnabled, setBackgroundPushEnabled] = useState<boolean>(() =>
     Boolean(loadWebPushSession())
   );
+  const [testPushBusy, setTestPushBusy] = useState(false);
   const [highlightedRowId, setHighlightedRowId] = useState<string | null>(null);
   const highlightTimerRef = useRef<number | null>(null);
-  const [missedWhileOff, setMissedWhileOff] = useState<
-    Array<{ dateKey: string; rowId: string; task: string; timeLabel: string; alarmType: 'start' | 'end' }>
-  >([]);
   const [celebrationBurstNonce, setCelebrationBurstNonce] = useState(0);
   const [dismissedCelebrationDates, setDismissedCelebrationDates] = useState<Record<string, boolean>>({});
   const prevCompletionRef = useRef<{ dateKey: string; isComplete: boolean } | null>(null);
@@ -317,95 +315,6 @@ export default function App() {
       window.history.replaceState({}, '', '/');
     }
   }, [focusAndHighlightTask]);
-
-  // Boot / reopen catch-up: detect tasks missed within the last 2 hours while app/device was off
-  useEffect(() => {
-    if (!alarmEnabled) return;
-    let cancelled = false;
-
-    const runMissedCatchUp = async () => {
-      const now = Date.now();
-      const graceWindowMs = 2 * 60 * 60 * 1000;
-      const todayKey = getTodayKey();
-      const todayRows = loadDaySchedule(todayKey);
-      const discovered: Array<{
-        dateKey: string;
-        rowId: string;
-        task: string;
-        timeLabel: string;
-        alarmType: 'start' | 'end';
-      }> = [];
-
-      for (const row of todayRows) {
-        if (row.done) continue;
-
-        if (row.startTime) {
-          const triggerMs = getTaskTriggerTimestamp(todayKey, row.startTime, leadMinutes);
-          const windowEndMs = triggerMs !== null ? triggerMs + 60_000 : null;
-          if (
-            triggerMs !== null &&
-            windowEndMs !== null &&
-            now >= windowEndMs &&
-            now - triggerMs <= graceWindowMs
-          ) {
-            const alertKey = `${todayKey}:${row.id}:${row.startTime}:${leadMinutes}`;
-            if (!notifiedRef.current.has(alertKey)) {
-              const alreadyInIDB = await hasAlertBeenNotifiedInIDB(alertKey);
-              if (!alreadyInIDB) {
-                notifiedRef.current.add(alertKey);
-                saveSessionNotifiedSet(notifiedRef.current);
-                void markAlertNotifiedInIDB(alertKey);
-                discovered.push({
-                  dateKey: todayKey,
-                  rowId: row.id,
-                  task: row.task || 'Scheduled Task',
-                  timeLabel: formatTime12h(row.startTime),
-                  alarmType: 'start',
-                });
-              }
-            }
-          }
-        }
-
-        if (isRowEndTimeAlarmActive(row, endTimeAlarmEnabled)) {
-          const endTriggerMs = getTaskTriggerTimestamp(todayKey, row.endTime, 0);
-          if (
-            endTriggerMs !== null &&
-            now >= endTriggerMs + 60_000 &&
-            now - endTriggerMs <= graceWindowMs
-          ) {
-            const alertKey = `${todayKey}:${row.id}:end:${row.endTime}`;
-            if (!notifiedRef.current.has(alertKey)) {
-              const alreadyInIDB = await hasAlertBeenNotifiedInIDB(alertKey);
-              if (!alreadyInIDB) {
-                notifiedRef.current.add(alertKey);
-                saveSessionNotifiedSet(notifiedRef.current);
-                void markAlertNotifiedInIDB(alertKey);
-                discovered.push({
-                  dateKey: todayKey,
-                  rowId: row.id,
-                  task: row.task || 'Scheduled Task',
-                  timeLabel: formatTime12h(row.endTime),
-                  alarmType: 'end',
-                });
-              }
-            }
-          }
-        }
-      }
-
-      if (!cancelled && discovered.length > 0) {
-        setMissedWhileOff(discovered);
-      }
-    };
-
-    void runMissedCatchUp();
-    return () => {
-      cancelled = true;
-    };
-    // Run once on startup recovery
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
 
   // Automatically subscribe & register timezone whenever browser notifications are granted
   useEffect(() => {
@@ -1011,6 +920,50 @@ export default function App() {
     notificationPermission,
   ]);
 
+  const handleTestLockScreenPush = useCallback(async () => {
+    if (testPushBusy) return;
+    if (!isWebPushSupported()) {
+      showToast('Lock-screen Web Push is not supported in this browser.', { tone: 'error' });
+      return;
+    }
+    if (Notification.permission === 'denied') {
+      setNotificationPermission('denied');
+      showToast(
+        'Browser notifications are blocked in site settings. Enable them to receive lock-screen alerts.',
+        { tone: 'error' }
+      );
+      return;
+    }
+
+    setTestPushBusy(true);
+    try {
+      const firstPending = rows.find((r) => !r.done);
+      await sendDelayedTestNotification({
+        leadMinutes,
+        dateKey,
+        rowId: firstPending?.id,
+        delayMs: 5000,
+      });
+      setNotificationPermission(Notification.permission);
+      setBackgroundPushEnabled(true);
+      showToast('Lock your screen now — Test notification arriving in 5 seconds.', {
+        tone: 'success',
+      });
+    } catch (err) {
+      if (typeof Notification !== 'undefined') {
+        setNotificationPermission(Notification.permission);
+      }
+      showToast(
+        err instanceof Error
+          ? err.message
+          : 'Could not schedule lock-screen test notification.',
+        { tone: 'error' }
+      );
+    } finally {
+      setTestPushBusy(false);
+    }
+  }, [dateKey, leadMinutes, rows, showToast, testPushBusy]);
+
   const handleStopAlarm = useCallback(() => {
     stopLoudAlarm();
     setActiveAlarm(null);
@@ -1520,58 +1473,6 @@ export default function App() {
         onCategoryFilterChange={setCategoryFilter}
       />
 
-      {/* Missed While Device Was Off / Closed Catch-Up Summary */}
-      {missedWhileOff.length > 0 && (
-        <div className="max-w-[1160px] mx-auto px-3 sm:px-6 mb-3">
-          <div
-            role="status"
-            className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 rounded-2xl border border-amber-200 dark:border-amber-800/70 bg-amber-50/90 dark:bg-amber-950/35 text-amber-950 dark:text-amber-100"
-          >
-            <div className="flex items-start gap-2.5 min-w-0 flex-1">
-              <BellRing className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
-              <div className="min-w-0">
-                <p className="text-xs font-semibold">
-                  Missed While Device Was Off / Closed ({missedWhileOff.length})
-                </p>
-                <p className="text-xs text-amber-800 dark:text-amber-200/90 truncate">
-                  {missedWhileOff
-                    .slice(0, 3)
-                    .map(
-                      (m) =>
-                        `${m.task} (${m.alarmType === 'end' ? 'End ' : ''}${m.timeLabel})`
-                    )
-                    .join(' · ')}
-                  {missedWhileOff.length > 3 ? ` +${missedWhileOff.length - 3} more` : ''}
-                </p>
-              </div>
-            </div>
-            <div className="flex items-center gap-2 shrink-0">
-              <button
-                type="button"
-                onClick={() => {
-                  const first = missedWhileOff[0];
-                  if (first) {
-                    focusAndHighlightTask(first.dateKey, first.rowId);
-                  }
-                  setMissedWhileOff([]);
-                }}
-                className="h-8 px-3 rounded-lg text-xs font-semibold bg-amber-600 hover:bg-amber-700 text-white transition-colors cursor-pointer"
-              >
-                Review
-              </button>
-              <button
-                type="button"
-                onClick={() => setMissedWhileOff([])}
-                aria-label="Dismiss missed tasks summary"
-                className="inline-flex items-center justify-center w-8 h-8 rounded-lg text-amber-700 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-900/50 transition-colors cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
       {/* 100% Daily Completion Celebration Banner & Confetti Canvas */}
       <CompletionCelebration
         visible={isDayComplete && !dismissedCelebrationDates[dateKey]}
@@ -1641,6 +1542,8 @@ export default function App() {
         onRenameCustomRingtone={handleRenameCustomRingtone}
         onDeleteCustomRingtone={handleDeleteCustomRingtone}
         onTestAlarm={handleTestAlarm}
+        onTestLockScreenPush={() => void handleTestLockScreenPush()}
+        testPushBusy={testPushBusy}
       />
 
       {/* Interactive Monthly Calendar Overview Modal */}

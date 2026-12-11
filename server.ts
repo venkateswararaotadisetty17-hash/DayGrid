@@ -40,7 +40,7 @@ interface DevicePushRecord {
   dateKey: string;
   tasks: SyncedTaskSnapshot[];
   alarms: ScheduledPushAlarm[];
-  sentAlertKeys: Map<string, number>;
+  sentReminders: Map<string, number>;
   updatedAt: number;
 }
 
@@ -54,7 +54,8 @@ interface PersistedDevicePushRecord {
   dateKey: string;
   tasks: SyncedTaskSnapshot[];
   alarms: ScheduledPushAlarm[];
-  sentAlertKeys: Array<[string, number]>;
+  sentReminders?: Array<[string, number]>;
+  sentAlertKeys?: Array<[string, number]>;
   updatedAt: number;
 }
 
@@ -70,19 +71,20 @@ const DATA_DIR = path.resolve(process.cwd(), 'data');
 const PUSH_STORE_PATH = path.resolve(DATA_DIR, 'push-store.json');
 const MAX_DEVICES = 2000;
 const MAX_ALARMS_PER_DEVICE = 100;
-const DISPATCH_INTERVAL_MS = 10_000; // 10 seconds for accurate 1m/2m reminders
+const DISPATCH_INTERVAL_MS = 15_000; // 15-second continuous server-side push tick loop
 const DISPATCH_GRACE_WINDOW_MS = 2 * 60 * 60 * 1000; // 2 hours
 const MAX_LOOKAHEAD_MS = 72 * 60 * 60 * 1000; // 72 hours
 const SENT_KEY_RETENTION_MS = 48 * 60 * 60 * 1000; // 48 hours
 const MAX_TEST_DELAY_MS = 15_000;
 
-// Critical Android Doze wake-up delivery options for Web Push (FCM / Mozilla / APNs)
+// Critical Android Doze / mobile lock-screen wake-up delivery headers for Web Push (FCM / APNs)
 const HIGH_PRIORITY_PUSH_OPTIONS: webpush.RequestOptions = {
   TTL: 86400,
   urgency: 'high',
   headers: {
     Urgency: 'high',
     TTL: '86400',
+    Topic: 'daygrid-reminder',
   },
 };
 
@@ -141,6 +143,10 @@ function isValidSubscriptionPayload(input: unknown): input is PushSubscription {
 
 function hashToken(token: string): Buffer {
   return crypto.createHash('sha256').update(token, 'utf8').digest();
+}
+
+function hashReminderId(alertKey: string): string {
+  return crypto.createHash('sha256').update(alertKey, 'utf8').digest('hex').slice(0, 32);
 }
 
 function verifyBearerToken(req: Request, expectedHash: Buffer): boolean {
@@ -388,7 +394,7 @@ function savePushStoreToDisk(): void {
         dateKey: rec.dateKey,
         tasks: rec.tasks,
         alarms: rec.alarms,
-        sentAlertKeys: Array.from(rec.sentAlertKeys.entries()).slice(-400),
+        sentReminders: Array.from(rec.sentReminders.entries()).slice(-400),
         updatedAt: rec.updatedAt,
       })),
     };
@@ -424,16 +430,19 @@ function loadPushStoreFromDisk(): void {
         continue;
       }
       const sentMap = new Map<string, number>();
-      if (Array.isArray(item.sentAlertKeys)) {
-        for (const pair of item.sentAlertKeys) {
-          if (
-            Array.isArray(pair) &&
-            typeof pair[0] === 'string' &&
-            typeof pair[1] === 'number' &&
-            now - pair[1] <= SENT_KEY_RETENTION_MS
-          ) {
-            sentMap.set(pair[0], pair[1]);
-          }
+      const rawSent = Array.isArray(item.sentReminders)
+        ? item.sentReminders
+        : Array.isArray(item.sentAlertKeys)
+          ? item.sentAlertKeys.map(([k, ts]) => [hashReminderId(String(k)), ts] as [string, number])
+          : [];
+      for (const pair of rawSent) {
+        if (
+          Array.isArray(pair) &&
+          typeof pair[0] === 'string' &&
+          typeof pair[1] === 'number' &&
+          now - pair[1] <= SENT_KEY_RETENTION_MS
+        ) {
+          sentMap.set(pair[0], pair[1]);
         }
       }
       devices.set(item.deviceId, {
@@ -442,11 +451,11 @@ function loadPushStoreFromDisk(): void {
         subscription: item.subscription,
         timezone: sanitizeTimezone(item.timezone),
         timezoneOffsetMinutes: sanitizeTimezoneOffset(item.timezoneOffsetMinutes),
-        reminderMode: clampString(item.reminderMode, 16, '5m'),
+        reminderMode: clampString(item.reminderMode, 16, '1m'),
         dateKey: clampString(item.dateKey, 16),
         tasks: Array.isArray(item.tasks) ? item.tasks.slice(0, MAX_ALARMS_PER_DEVICE) : [],
         alarms: Array.isArray(item.alarms) ? item.alarms.slice(0, MAX_ALARMS_PER_DEVICE) : [],
-        sentAlertKeys: sentMap,
+        sentReminders: sentMap,
         updatedAt: typeof item.updatedAt === 'number' ? item.updatedAt : now,
       });
     }
@@ -591,26 +600,27 @@ async function runPushDispatchCycle(): Promise<void> {
   let storeChanged = false;
 
   for (const [deviceId, record] of devices.entries()) {
-    // Prune old sent keys to keep storage bounded
-    for (const [alertKey, sentAt] of record.sentAlertKeys.entries()) {
+    // Prune old hashed reminder IDs to keep push-store.json bounded
+    for (const [reminderHash, sentAt] of record.sentReminders.entries()) {
       if (now - sentAt > SENT_KEY_RETENTION_MS) {
-        record.sentAlertKeys.delete(alertKey);
+        record.sentReminders.delete(reminderHash);
         storeChanged = true;
       }
     }
 
     for (const alarm of record.alarms) {
-      if (record.sentAlertKeys.has(alarm.alertKey)) continue;
+      const reminderHash = hashReminderId(alarm.alertKey);
+      if (record.sentReminders.has(reminderHash)) continue;
       if (now < alarm.triggerAtMs) continue;
       if (now > alarm.triggerAtMs + DISPATCH_GRACE_WINDOW_MS) continue;
 
-      record.sentAlertKeys.set(alarm.alertKey, now);
+      record.sentReminders.set(reminderHash, now);
       storeChanged = true;
 
       const pushPayload = {
         type: 'TASK_ALARM',
         alertKey: alarm.alertKey,
-        tag: `daysheet-alarm:${alarm.alertKey}`,
+        tag: `daygrid-alarm-${reminderHash.slice(0, 12)}`,
         dateKey: alarm.dateKey,
         rowId: alarm.rowId,
         alarmType: alarm.alarmType,
@@ -646,6 +656,7 @@ async function startServer(): Promise<void> {
   app.get('/api/health', (_req: Request, res: Response) => {
     res.json({
       ok: true,
+      status: 'ok',
       timestamp: Date.now(),
       activeSubscriptions: devices.size,
       pushReady: true,
@@ -711,11 +722,11 @@ async function startServer(): Promise<void> {
       subscription: validatedSubscription,
       timezone,
       timezoneOffsetMinutes,
-      reminderMode: '5m',
+      reminderMode: '1m',
       dateKey: '',
       tasks: [],
       alarms: [],
-      sentAlertKeys: new Map(),
+      sentReminders: new Map(),
       updatedAt: Date.now(),
     });
     savePushStoreToDisk();
@@ -855,7 +866,7 @@ async function startServer(): Promise<void> {
         ? `/?date=${encodeURIComponent(dateKey)}&taskId=${encodeURIComponent(rowId)}`
         : '/';
 
-    const rawDelay = Number(body?.delayMs);
+    const rawDelay = body?.delayMs === undefined ? 5000 : Number(body.delayMs);
     const delayMs =
       Number.isFinite(rawDelay) && rawDelay > 0
         ? Math.min(MAX_TEST_DELAY_MS, Math.round(rawDelay))
@@ -864,11 +875,11 @@ async function startServer(): Promise<void> {
     const buildPayload = () => ({
       type: 'TEST_PUSH',
       alertKey: `test-push:${Date.now()}`,
-      tag: `daygrid-test:${Date.now()}`,
+      tag: `daygrid-alarm-test-${Date.now()}`,
       dateKey: /^\d{4}-\d{2}-\d{2}$/.test(dateKey) ? dateKey : undefined,
       rowId: rowId || undefined,
-      title: `DayGrid Reminder Test (${leadLabel})`,
-      body: 'Background Web Push is working! Notifications will arrive even when DayGrid is closed or your screen is locked.',
+      title: `DayGrid Alarm Test (${leadLabel})`,
+      body: 'Lock-screen OS push is working! Reminders will wake your device even when DayGrid is closed.',
       url: targetUrl,
       sentAt: Date.now(),
     });

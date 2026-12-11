@@ -56,7 +56,6 @@ const STORE_SCHEDULES = 'schedules';
 const STORE_SETTINGS = 'settings';
 const STORE_NOTIFIED = 'notified';
 const STORE_RINGTONES = 'ringtones';
-const DEFAULT_MISSED_GRACE_MS = 2 * 60 * 60 * 1000; // 2 hours
 const NAV_NETWORK_TIMEOUT_MS = 3000;
 
 // Extract precache URLs injected by vite-plugin-pwa (falls back cleanly in dev)
@@ -224,8 +223,8 @@ async function markTaskDoneInIDB(dateKey: string, rowId: string): Promise<void> 
         renotify?: boolean;
       } = {
         body: `You reached 100% daily completion! All ${updated.length} ${taskWord} finished today.`,
-        icon: '/pwa-192x192.png',
-        badge: '/pwa-192x192.png',
+        icon: '/icon-192.png',
+        badge: '/icon-192.png',
         tag: `daysheet-celebration:${dateKey}`,
         renotify: true,
         vibrate: [200, 100, 200, 100, 400],
@@ -242,14 +241,13 @@ async function markTaskDoneInIDB(dateKey: string, rowId: string): Promise<void> 
 }
 
 /**
- * Schedule OS-level Notification Triggers (TimestampTrigger where supported),
- * fire currently due alerts, and surface missed alerts within the grace window.
+ * Schedule OS-level Notification Triggers (TimestampTrigger where supported)
+ * and fire currently due alerts.
  */
 async function syncBackgroundNotifications(
   overrideLead?: number,
   overrideEnabled?: boolean,
-  overrideEndTimeAlarm?: boolean,
-  includeMissedSummary = false
+  overrideEndTimeAlarm?: boolean
 ): Promise<void> {
   if (typeof Notification === 'undefined' || Notification.permission !== 'granted') {
     return;
@@ -298,8 +296,6 @@ async function syncBackgroundNotifications(
     const supportsTriggers =
       typeof self.TimestampTrigger === 'function' &&
       'showTrigger' in Notification.prototype;
-    const missedLabels: string[] = [];
-    let firstMissed: { dateKey: string; rowId: string } | null = null;
 
     for (const dateKey of dateKeys) {
       const rows = await readDayFromIDB(db, dateKey);
@@ -367,12 +363,12 @@ async function syncBackgroundNotifications(
             actions?: Array<{ action: string; title: string }>;
           } = {
             body: entry.body,
-            icon: '/pwa-192x192.png',
-            badge: '/pwa-192x192.png',
+            icon: '/icon-192.png',
+            badge: '/icon-192.png',
             tag: `daysheet-alarm:${entry.alertKey}`,
             requireInteraction: true,
             renotify: true,
-            vibrate: [500, 150, 500, 150, 700],
+            vibrate: [400, 150, 400, 150, 400],
             data: {
               url: deepLink,
               dateKey,
@@ -380,7 +376,7 @@ async function syncBackgroundNotifications(
               alertKey: entry.alertKey,
             },
             actions: [
-              { action: 'open', title: 'Open Task' },
+              { action: 'open', title: 'Open DayGrid' },
               { action: 'mark-done', title: 'Mark Done' },
             ],
           };
@@ -405,49 +401,9 @@ async function syncBackgroundNotifications(
               await markNotified(db, entry.alertKey);
               await self.registration.showNotification(entry.title, baseOptions);
             }
-            continue;
-          }
-
-          // Catch-up for tasks whose alarm passed while device was off/closed (within 2h grace window)
-          if (
-            includeMissedSummary &&
-            now >= entry.windowEndMs &&
-            now - entry.triggerMs <= DEFAULT_MISSED_GRACE_MS
-          ) {
-            const alreadyFired = await hasNotified(db, entry.alertKey);
-            if (!alreadyFired) {
-              await markNotified(db, entry.alertKey);
-              missedLabels.push(entry.shortLabel);
-              if (!firstMissed) {
-                firstMissed = { dateKey, rowId: row.id };
-              }
-            }
           }
         }
       }
-    }
-
-    if (missedLabels.length > 0) {
-      const preview = missedLabels.slice(0, 3).join(', ');
-      const extra = missedLabels.length > 3 ? ` +${missedLabels.length - 3} more` : '';
-      const summaryOptions: NotificationOptions & { vibrate?: number[]; renotify?: boolean } = {
-        body: `${preview}${extra}`,
-        icon: '/pwa-192x192.png',
-        badge: '/pwa-192x192.png',
-        tag: `daysheet-missed:${formatLocalDateKey(todayDate)}`,
-        requireInteraction: true,
-        renotify: true,
-        vibrate: [400, 120, 400],
-        data: {
-          url: firstMissed ? buildSafeTaskUrl(firstMissed.dateKey, firstMissed.rowId) : '/',
-          dateKey: firstMissed?.dateKey,
-          rowId: firstMissed?.rowId,
-        },
-      };
-      await self.registration.showNotification(
-        `Missed While Device Was Off (${missedLabels.length})`,
-        summaryOptions
-      );
     }
   } catch {
     // Ignore background storage errors gracefully
@@ -491,7 +447,7 @@ self.addEventListener('activate', (event) => {
         )
       )
       .then(() => self.clients.claim())
-      .then(() => syncBackgroundNotifications(undefined, undefined, undefined, true))
+      .then(() => syncBackgroundNotifications())
   );
 });
 
@@ -567,8 +523,8 @@ self.addEventListener('fetch', (event) => {
 self.addEventListener('push', (event) => {
   const handlePush = async () => {
     let payload: SWPushPayload & { tag?: string } = {
-      title: 'DayGrid Reminder',
-      body: 'You have a pending task!',
+      title: 'DayGrid Alarm',
+      body: 'Time for your routine!',
       url: '/',
     };
     if (event.data) {
@@ -579,8 +535,8 @@ self.addEventListener('push', (event) => {
         payload = {
           ...payload,
           type: 'DEVTOOLS_PUSH',
-          title: 'DayGrid Reminder',
-          body: rawText || 'You have a pending task!',
+          title: 'DayGrid Alarm',
+          body: rawText || 'Time for your routine!',
         };
       }
     }
@@ -604,8 +560,8 @@ self.addEventListener('push', (event) => {
       }
     }
 
-    const title = payload.title || 'DayGrid Reminder';
-    const body = payload.body || 'You have a pending task!';
+    const title = payload.title || 'DayGrid Alarm';
+    const body = payload.body || 'Time for your routine!';
     const safeUrl =
       typeof payload.url === 'string' && payload.url.startsWith('/')
         ? payload.url
@@ -626,13 +582,11 @@ self.addEventListener('push', (event) => {
         payload.tag ||
         (isCelebration
           ? `daysheet-celebration:${payload.dateKey || 'today'}`
-          : payload.alertKey
-            ? `daysheet-alarm:${payload.alertKey}`
-            : 'daygrid-reminder'),
+          : 'daygrid-alarm-' + Date.now()),
       requireInteraction: !isCelebration,
       renotify: true,
       silent: false,
-      vibrate: isCelebration ? [200, 100, 200, 100, 400] : [300, 100, 300, 100, 300],
+      vibrate: isCelebration ? [200, 100, 200, 100, 400] : [400, 150, 400, 150, 400],
       data: {
         url: safeUrl || '/',
         dateKey: payload.dateKey,
@@ -669,17 +623,7 @@ self.addEventListener('message', (event) => {
       syncBackgroundNotifications(
         data.leadMinutes,
         data.notificationsEnabled,
-        data.endTimeAlarmEnabled,
-        false
-      )
-    );
-  } else if (data.type === 'CHECK_MISSED_NOW') {
-    event.waitUntil(
-      syncBackgroundNotifications(
-        data.leadMinutes,
-        data.notificationsEnabled,
-        data.endTimeAlarmEnabled,
-        true
+        data.endTimeAlarmEnabled
       )
     );
   }
@@ -689,7 +633,7 @@ self.addEventListener('message', (event) => {
 self.addEventListener('periodicsync', (event: Event) => {
   const syncEvent = event as ExtendableEvent & { tag?: string };
   if (syncEvent.tag === 'daysheet-alarm-check') {
-    syncEvent.waitUntil(syncBackgroundNotifications(undefined, undefined, undefined, true));
+    syncEvent.waitUntil(syncBackgroundNotifications());
   }
 });
 

@@ -1,14 +1,13 @@
 /* DayGrid Service Worker — Auto-Updating App Shell + Web Push (VAPID) */
 const CACHE_NAME =
   'daygrid-shell-' +
-  (self.__WB_MANIFEST_VERSION || '2026-12-11-r1');
+  (self.__WB_MANIFEST_VERSION || '2026-12-11-r2');
 const IDB_NAME = 'DaySheetOfflineDB';
 const IDB_VERSION = 2;
 const STORE_SCHEDULES = 'schedules';
 const STORE_SETTINGS = 'settings';
 const STORE_NOTIFIED = 'notified';
 const STORE_RINGTONES = 'ringtones';
-const DEFAULT_MISSED_GRACE_MS = 2 * 60 * 60 * 1000;
 const NAV_NETWORK_TIMEOUT_MS = 3000;
 
 const CORE_ASSETS = [
@@ -177,8 +176,7 @@ async function markTaskDoneInIDB(dateKey, rowId) {
 async function syncBackgroundNotifications(
   overrideLead,
   overrideEnabled,
-  overrideEndTimeAlarm,
-  includeMissedSummary = false
+  overrideEndTimeAlarm
 ) {
   if (typeof Notification === 'undefined' || Notification.permission !== 'granted') {
     return;
@@ -222,8 +220,6 @@ async function syncBackgroundNotifications(
     const dateKeys = [formatLocalDateKey(todayDate), formatLocalDateKey(tomorrowDate)];
     const supportsTriggers =
       typeof self.TimestampTrigger === 'function' && 'showTrigger' in Notification.prototype;
-    const missedLabels = [];
-    let firstMissed = null;
 
     for (const dateKey of dateKeys) {
       const rows = await readDayFromIDB(db, dateKey);
@@ -310,47 +306,9 @@ async function syncBackgroundNotifications(
               await markNotified(db, entry.alertKey);
               await self.registration.showNotification(entry.title, baseOptions);
             }
-            continue;
-          }
-
-          if (
-            includeMissedSummary &&
-            now >= entry.windowEndMs &&
-            now - entry.triggerMs <= DEFAULT_MISSED_GRACE_MS
-          ) {
-            const alreadyFired = await hasNotified(db, entry.alertKey);
-            if (!alreadyFired) {
-              await markNotified(db, entry.alertKey);
-              missedLabels.push(entry.shortLabel);
-              if (!firstMissed) {
-                firstMissed = { dateKey, rowId: row.id };
-              }
-            }
           }
         }
       }
-    }
-
-    if (missedLabels.length > 0) {
-      const preview = missedLabels.slice(0, 3).join(', ');
-      const extra = missedLabels.length > 3 ? ` +${missedLabels.length - 3} more` : '';
-      await self.registration.showNotification(
-        `Missed While Device Was Off (${missedLabels.length})`,
-        {
-          body: `${preview}${extra}`,
-          icon: '/icon-192.png',
-          badge: '/icon-192.png',
-          tag: `daysheet-missed:${formatLocalDateKey(todayDate)}`,
-          requireInteraction: true,
-          renotify: true,
-          vibrate: [400, 120, 400],
-          data: {
-            url: firstMissed ? buildSafeTaskUrl(firstMissed.dateKey, firstMissed.rowId) : '/',
-            dateKey: firstMissed?.dateKey,
-            rowId: firstMissed?.rowId,
-          },
-        }
-      );
     }
   } catch {
     // Ignore background storage errors gracefully
@@ -394,7 +352,7 @@ self.addEventListener('activate', (event) => {
         )
       )
       .then(() => self.clients.claim())
-      .then(() => syncBackgroundNotifications(undefined, undefined, undefined, true))
+      .then(() => syncBackgroundNotifications())
   );
 });
 
@@ -466,36 +424,36 @@ self.addEventListener('fetch', (event) => {
   );
 });
 
-// Server-driven Web Push (VAPID): wakes the Service Worker even when closed or locked
+// Server-driven Web Push (VAPID): wakes the Service Worker on lock screen / closed app
 self.addEventListener('push', (event) => {
   const handlePush = async () => {
-    let data = {
-      title: 'DayGrid Reminder',
-      body: 'You have a pending task!',
+    let payload = {
+      title: 'DayGrid Alarm',
+      body: 'Time for your routine!',
       url: '/',
     };
     try {
       if (event.data) {
-        data = { ...data, ...event.data.json() };
+        payload = { ...payload, ...event.data.json() };
       }
     } catch {
       if (event.data) {
-        data.body = event.data.text() || data.body;
+        payload.body = event.data.text() || payload.body;
       }
     }
 
-    const isTaskAlarm = data.type === 'TASK_ALARM' && Boolean(data.alertKey);
+    const isTaskAlarm = payload.type === 'TASK_ALARM' && Boolean(payload.alertKey);
 
-    if (isTaskAlarm && data.alertKey) {
+    if (isTaskAlarm && payload.alertKey) {
       let db = null;
       try {
         db = await openIDB();
-        const alreadyFired = await hasNotified(db, data.alertKey);
+        const alreadyFired = await hasNotified(db, payload.alertKey);
         if (alreadyFired) {
           db.close();
           return;
         }
-        await markNotified(db, data.alertKey);
+        await markNotified(db, payload.alertKey);
       } catch {
         // Proceed even if IDB read fails
       } finally {
@@ -504,32 +462,30 @@ self.addEventListener('push', (event) => {
     }
 
     const safeUrl =
-      typeof data.url === 'string' && data.url.startsWith('/')
-        ? data.url
-        : buildSafeTaskUrl(data.dateKey, data.rowId);
-    const hasTaskTarget = Boolean(data.dateKey && data.rowId);
-    const isCelebration = data.type === 'COMPLETION_CELEBRATION';
+      typeof payload.url === 'string' && payload.url.startsWith('/')
+        ? payload.url
+        : buildSafeTaskUrl(payload.dateKey, payload.rowId);
+    const hasTaskTarget = Boolean(payload.dateKey && payload.rowId);
+    const isCelebration = payload.type === 'COMPLETION_CELEBRATION';
 
     const options = {
-      body: data.body || 'You have a pending task!',
+      body: payload.body || 'Time for your routine!',
       icon: '/icon-192.png',
       badge: '/icon-192.png',
       tag:
-        data.tag ||
+        payload.tag ||
         (isCelebration
-          ? `daysheet-celebration:${data.dateKey || 'today'}`
-          : data.alertKey
-            ? `daysheet-alarm:${data.alertKey}`
-            : 'daygrid-reminder'),
+          ? `daysheet-celebration:${payload.dateKey || 'today'}`
+          : 'daygrid-alarm-' + Date.now()),
       renotify: true,
       requireInteraction: !isCelebration,
-      vibrate: isCelebration ? [200, 100, 200, 100, 400] : [300, 100, 300, 100, 300],
+      vibrate: isCelebration ? [200, 100, 200, 100, 400] : [400, 150, 400, 150, 400],
       silent: false,
       data: {
         url: safeUrl || '/',
-        dateKey: data.dateKey,
-        rowId: data.rowId,
-        alertKey: data.alertKey,
+        dateKey: payload.dateKey,
+        rowId: payload.rowId,
+        alertKey: payload.alertKey,
       },
       actions: hasTaskTarget
         ? [
@@ -539,7 +495,7 @@ self.addEventListener('push', (event) => {
         : [{ action: 'open', title: 'Open DayGrid' }],
     };
 
-    await self.registration.showNotification(data.title || 'DayGrid Reminder', options);
+    await self.registration.showNotification(payload.title || 'DayGrid Alarm', options);
   };
 
   event.waitUntil(handlePush());
@@ -554,17 +510,7 @@ self.addEventListener('message', (event) => {
       syncBackgroundNotifications(
         data.leadMinutes,
         data.notificationsEnabled,
-        data.endTimeAlarmEnabled,
-        false
-      )
-    );
-  } else if (data.type === 'CHECK_MISSED_NOW') {
-    event.waitUntil(
-      syncBackgroundNotifications(
-        data.leadMinutes,
-        data.notificationsEnabled,
-        data.endTimeAlarmEnabled,
-        true
+        data.endTimeAlarmEnabled
       )
     );
   }
@@ -572,7 +518,7 @@ self.addEventListener('message', (event) => {
 
 self.addEventListener('periodicsync', (event) => {
   if (event.tag === 'daysheet-alarm-check') {
-    event.waitUntil(syncBackgroundNotifications(undefined, undefined, undefined, true));
+    event.waitUntil(syncBackgroundNotifications());
   }
 });
 

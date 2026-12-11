@@ -7,6 +7,7 @@ import {
   Pencil,
   Play,
   Repeat,
+  Smartphone,
   Square,
   Trash2,
   Upload,
@@ -50,6 +51,8 @@ interface AlarmSettingsModalProps {
   onRenameCustomRingtone: (id: string, nextName: string) => Promise<void>;
   onDeleteCustomRingtone: (id: string) => Promise<void>;
   onTestAlarm: () => void;
+  onTestLockScreenPush: () => void;
+  testPushBusy: boolean;
 }
 
 function formatFileSize(bytes: number): string {
@@ -84,6 +87,8 @@ export function AlarmSettingsModal({
   onRenameCustomRingtone,
   onDeleteCustomRingtone,
   onTestAlarm,
+  onTestLockScreenPush,
+  testPushBusy,
 }: AlarmSettingsModalProps) {
   const [previewingId, setPreviewingId] = useState<string | null>(null);
   const [uploadName, setUploadName] = useState('');
@@ -686,32 +691,55 @@ export function AlarmSettingsModal({
               </button>
             </div>
 
-            {/* OS Browser Notifications Permission */}
+            {/* OS Browser Notifications Permission & Lock-Screen Test */}
             {notificationPermission !== 'unsupported' && (
-              <div className="flex items-center justify-between gap-3 pt-2 border-t border-slate-100 dark:border-slate-800">
-                <div className="flex items-center gap-2 min-w-0">
-                  <Bell className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400 shrink-0" />
-                  <div>
-                    <p className="text-xs font-semibold text-slate-800 dark:text-slate-200">
-                      Browser Notifications
-                    </p>
-                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                      {notificationPermission === 'granted'
-                        ? 'Enabled automatically for desktop, lock-screen & closed-app alerts'
-                        : notificationPermission === 'denied'
-                          ? 'Blocked in browser site settings (in-app alarm still works)'
-                          : 'Allow once to automatically enable lock-screen & background alerts'}
-                    </p>
+              <div className="space-y-2.5 pt-2 border-t border-slate-100 dark:border-slate-800">
+                <div className="flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <Bell className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400 shrink-0" />
+                    <div>
+                      <p className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+                        Lock-Screen OS Push Notifications
+                      </p>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                        {notificationPermission === 'granted'
+                          ? 'Active automatically — wakes your lock screen even when DayGrid is closed'
+                          : notificationPermission === 'denied'
+                            ? 'Blocked in browser site settings (in-app alarm still works)'
+                            : 'Allow once to receive real-time lock-screen & closed-app push alerts'}
+                      </p>
+                    </div>
                   </div>
+                  {notificationPermission !== 'granted' && (
+                    <button
+                      type="button"
+                      onClick={onRequestOSNotifications}
+                      className="h-8 px-3 rounded-lg text-xs font-semibold bg-blue-50 dark:bg-blue-950/70 text-[#1D4ED8] dark:text-blue-300 hover:bg-blue-100 dark:hover:bg-blue-900/70 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      {notificationPermission === 'denied' ? 'Blocked' : 'Allow'}
+                    </button>
+                  )}
                 </div>
-                {notificationPermission !== 'granted' && (
-                  <button
-                    type="button"
-                    onClick={onRequestOSNotifications}
-                    className="h-8 px-3 rounded-lg text-xs font-semibold bg-blue-50 dark:bg-blue-950/70 text-[#1D4ED8] dark:text-blue-300 hover:bg-blue-100 dark:hover:bg-blue-900/70 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                  >
-                    {notificationPermission === 'denied' ? 'Blocked' : 'Allow'}
-                  </button>
+
+                {notificationPermission !== 'denied' && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 pl-5">
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      Schedules a 5-second delayed push so you can lock your screen and verify.
+                    </p>
+                    <button
+                      type="button"
+                      disabled={testPushBusy}
+                      onClick={onTestLockScreenPush}
+                      className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg text-xs font-semibold bg-blue-50 dark:bg-blue-950/70 text-[#1D4ED8] dark:text-blue-300 hover:bg-blue-100 dark:hover:bg-blue-900/70 disabled:opacity-60 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      <Smartphone className="w-3.5 h-3.5" />
+                      <span>
+                        {testPushBusy
+                          ? 'Sending in 5s...'
+                          : 'Test Notification (Lock Screen)'}
+                      </span>
+                    </button>
+                  </div>
                 )}
               </div>
             )}
