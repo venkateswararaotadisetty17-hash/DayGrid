@@ -1,0 +1,6 @@
+{
+  "name": "DaySheet",
+  "description": "Offline-first daily schedule spreadsheet with live completion tracking, templates, and CSV/JSON backup.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

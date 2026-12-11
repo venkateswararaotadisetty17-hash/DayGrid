@@ -1,0 +1,65 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.daygrid.alarms">
+
+    <!-- Android 13+ runtime notification permission -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
+    <!-- Exact alarm scheduling across Doze / locked-screen states -->
+    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
+    <uses-permission android:name="android.permission.USE_EXACT_ALARM" />
+
+    <!-- Brief partial wake lock inside TaskAlarmReceiver (capped at 10s) -->
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+
+    <!-- Restore alarms & surface missed tasks immediately after power-on / reboot -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+
+    <!-- One-time prompt to exempt DayGrid from aggressive OEM battery killers -->
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+
+    <!-- Vibration & network access for FCM token sync -->
+    <uses-permission android:name="android.permission.VIBRATE" />
+    <uses-permission android:name="android.permission.INTERNET" />
+
+    <application
+        android:allowBackup="true"
+        android:label="DayGrid"
+        android:supportsRtl="true">
+
+        <!-- Exact Alarm BroadcastReceiver (fires even when app is closed/swiped or screen locked) -->
+        <receiver
+            android:name=".TaskAlarmReceiver"
+            android:enabled="true"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.daygrid.alarms.ACTION_TASK_ALARM" />
+                <action android:name="com.daygrid.alarms.ACTION_MARK_TASK_DONE" />
+            </intent-filter>
+        </receiver>
+
+        <!-- Post-Boot & App-Update Alarm Recovery Receiver -->
+        <receiver
+            android:name=".BootRecoveryReceiver"
+            android:enabled="true"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.LOCKED_BOOT_COMPLETED" />
+                <action android:name="android.intent.action.QUICKBOOT_POWERON" />
+                <action android:name="com.htc.intent.action.QUICKBOOT_POWERON" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
+
+        <!-- High-Priority FCM Push Service (delivers queued server alerts after reconnect/power-on) -->
+        <service
+            android:name=".DayGridMessagingService"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.google.firebase.MESSAGING_EVENT" />
+            </intent-filter>
+        </service>
+
+    </application>
+</manifest>
