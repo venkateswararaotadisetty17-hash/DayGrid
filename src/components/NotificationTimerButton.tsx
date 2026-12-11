@@ -64,17 +64,17 @@ export function NotificationTimerButton({
       aria-pressed={enabled}
       aria-label={ariaLabel}
       title={title}
-      className={`inline-flex items-center justify-center gap-1.5 h-9 rounded-xl font-mono-tabular text-[13px] font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-600 ${
+      className={`inline-flex items-center justify-center gap-1 sm:gap-1.5 h-8 sm:h-9 rounded-xl font-mono-tabular text-xs sm:text-[13px] font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-600 ${
         enabled
-          ? 'px-3 bg-[#D1FAE5] hover:bg-[#A7F3D0] dark:bg-emerald-950/85 dark:hover:bg-emerald-900/85 text-[#065F46] dark:text-emerald-300'
+          ? 'px-2 sm:px-3 bg-[#D1FAE5] hover:bg-[#A7F3D0] dark:bg-emerald-950/85 dark:hover:bg-emerald-900/85 text-[#065F46] dark:text-emerald-300'
           : showTimerWhenOff
-            ? 'px-3 bg-slate-200/80 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300'
-            : 'w-9 bg-slate-200/70 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300'
+            ? 'px-2 sm:px-3 bg-slate-200/80 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300'
+            : 'w-8 sm:w-9 bg-slate-200/70 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300'
       }`}
     >
       {enabled ? (
         <>
-          <SolidRingingBellIcon className="w-[18px] h-[18px] shrink-0" />
+          <SolidRingingBellIcon className="w-4 h-4 sm:w-[18px] sm:h-[18px] shrink-0" />
           <span>{leadMinutes}m</span>
         </>
       ) : (

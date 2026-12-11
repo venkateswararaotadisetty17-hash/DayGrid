@@ -1,12 +1,10 @@
 import 'dotenv/config';
 import crypto from 'node:crypto';
 import http from 'node:http';
-import os from 'node:os';
 import path from 'node:path';
 import express, { type Request, type Response } from 'express';
 import * as webpush from 'web-push';
 import type { PushSubscription } from 'web-push';
-import type { ViteDevServer } from 'vite';
 
 interface ScheduledPushAlarm {
   alertKey: string;
@@ -29,10 +27,7 @@ interface DevicePushRecord {
   updatedAt: number;
 }
 
-const DEFAULT_PORT = (() => {
-  const parsed = Number(process.env.PORT);
-  return Number.isInteger(parsed) && parsed > 0 && parsed < 65536 ? parsed : 3000;
-})();
+const PORT = 3000;
 const IS_PROD = process.env.NODE_ENV === 'production';
 const MAX_DEVICES = 2000;
 const MAX_ALARMS_PER_DEVICE = 100;
@@ -215,68 +210,6 @@ async function runPushDispatchCycle(): Promise<void> {
   if (tasks.length > 0) {
     await Promise.allSettled(tasks);
   }
-}
-
-function getLanIpv4Addresses(): string[] {
-  const interfaces = os.networkInterfaces();
-  const addresses: string[] = [];
-  for (const entries of Object.values(interfaces)) {
-    if (!entries) continue;
-    for (const entry of entries) {
-      if (
-        entry.family === 'IPv4' &&
-        !entry.internal &&
-        entry.address &&
-        !entry.address.startsWith('169.254.') &&
-        !addresses.includes(entry.address)
-      ) {
-        addresses.push(entry.address);
-      }
-    }
-  }
-  return addresses;
-}
-
-function listenWithFallback(
-  httpServer: http.Server,
-  startPort: number,
-  host: string,
-  maxAttempts = 25
-): Promise<number> {
-  return new Promise((resolve, reject) => {
-    let currentPort = startPort;
-    let attempts = 0;
-
-    const onListening = (): void => {
-      httpServer.off('error', onError);
-      httpServer.on('error', (err) => {
-        console.error('[DayGrid] HTTP server error:', err);
-      });
-      const address = httpServer.address();
-      const actualPort =
-        typeof address === 'object' && address !== null ? address.port : currentPort;
-      resolve(actualPort);
-    };
-
-    const onError = (err: NodeJS.ErrnoException): void => {
-      if (err.code === 'EADDRINUSE' && attempts < maxAttempts && currentPort < 65535) {
-        const busyPort = currentPort;
-        currentPort += 1;
-        attempts += 1;
-        console.warn(
-          `[DayGrid] Port ${busyPort} is already in use; retrying on port ${currentPort}...`
-        );
-        httpServer.listen(currentPort, host);
-        return;
-      }
-      httpServer.off('listening', onListening);
-      reject(err);
-    };
-
-    httpServer.once('listening', onListening);
-    httpServer.on('error', onError);
-    httpServer.listen(currentPort, host);
-  });
 }
 
 async function startServer(): Promise<void> {
@@ -495,86 +428,50 @@ async function startServer(): Promise<void> {
   }, 10_000);
   timer.unref();
 
-  let viteServer: ViteDevServer | null = null;
+  // Ensure PWA manifest files always serve with the standard application/manifest+json Content-Type
+  app.use((req: Request, res: Response, next) => {
+    if (req.path.endsWith('.webmanifest')) {
+      res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
+    }
+    next();
+  });
 
   if (IS_PROD) {
     const distDir = path.resolve(process.cwd(), 'dist');
-    app.use(express.static(distDir));
+    app.use(
+      express.static(distDir, {
+        setHeaders: (res, filePath) => {
+          if (filePath.endsWith('.webmanifest')) {
+            res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
+          }
+        },
+      })
+    );
     app.get(/^(?!\/api\/).*/, (_req: Request, res: Response) => {
       res.sendFile(path.join(distDir, 'index.html'));
     });
   } else {
     const { createServer: createViteServer } = await import('vite');
     const hmrDisabled = process.env.DISABLE_HMR === 'true';
-    viteServer = await createViteServer({
+    const vite = await createViteServer({
       server: {
         middlewareMode: true,
         allowedHosts: true,
-        hmr: !hmrDisabled,
-        ws: hmrDisabled ? false : { server: httpServer },
+        hmr: hmrDisabled ? false : { server: httpServer },
+        ws: { server: httpServer },
       },
       appType: 'spa',
     });
-    app.use(viteServer.middlewares);
+    app.use(vite.middlewares);
   }
 
-  let isShuttingDown = false;
-  const shutdown = (signal: NodeJS.Signals): void => {
-    if (isShuttingDown) return;
-    isShuttingDown = true;
-    console.log(`[DayGrid] Received ${signal}, shutting down cleanly...`);
-
-    clearInterval(timer);
-
-    const forceExitTimer = setTimeout(() => {
-      process.exit(0);
-    }, 3000);
-    forceExitTimer.unref();
-
-    const closeHttpServer = (): Promise<void> =>
-      new Promise((resolve) => {
-        if (!httpServer.listening) {
-          resolve();
-          return;
-        }
-        httpServer.close(() => resolve());
-        if (typeof httpServer.closeIdleConnections === 'function') {
-          httpServer.closeIdleConnections();
-        }
-      });
-
-    void (async () => {
-      try {
-        if (viteServer) {
-          await viteServer.close();
-        }
-      } catch (err) {
-        console.error('[DayGrid] Error closing Vite dev server:', err);
-      }
-      try {
-        await closeHttpServer();
-      } catch (err) {
-        console.error('[DayGrid] Error closing HTTP server:', err);
-      }
-      clearTimeout(forceExitTimer);
-      process.exit(0);
-    })();
-  };
-
-  process.once('SIGINT', () => shutdown('SIGINT'));
-  process.once('SIGTERM', () => shutdown('SIGTERM'));
-
-  const actualPort = await listenWithFallback(httpServer, DEFAULT_PORT, '0.0.0.0');
-  const vapidLabel = vapid.ephemeral ? 'ephemeral VAPID' : 'env VAPID';
-  console.log(
-    `[DayGrid] Server running on http://localhost:${actualPort} (Web Push ${vapidLabel})`
-  );
-  for (const lanIp of getLanIpv4Addresses()) {
-    console.log(`[DayGrid] LAN access: http://${lanIp}:${actualPort}`);
-  }
+  httpServer.listen(PORT, '0.0.0.0', () => {
+    console.log(
+      `[DayGrid] Server running on http://0.0.0.0:${PORT} (Web Push ${
+        vapid.ephemeral ? 'ephemeral VAPID' : 'env VAPID'
+      })`
+    );
+  });
 }
 
-void startServer().catch((err) => {
-  console.error('[DayGrid] Failed to start server:', err);
-  process.exit(1);
-});
+void startServer();

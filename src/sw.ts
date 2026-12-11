@@ -42,7 +42,7 @@ interface SWPushPayload {
   url?: string;
 }
 
-const CACHE_NAME = 'daygrid-offline-v4';
+const CACHE_NAME = 'daygrid-offline-v5';
 const IDB_NAME = 'DaySheetOfflineDB';
 const IDB_VERSION = 2;
 const STORE_SCHEDULES = 'schedules';
@@ -60,7 +60,10 @@ const CORE_ASSETS = Array.from(
   new Set([
     '/',
     '/index.html',
+    '/manifest.webmanifest',
     '/icon.svg',
+    '/icon-192.png',
+    '/icon-512.png',
     '/pwa-192x192.png',
     '/pwa-512x512.png',
     ...PRECACHE_ENTRIES,
@@ -478,7 +481,7 @@ self.addEventListener('activate', (event) => {
   );
 });
 
-// Cache-first for static assets, network-first for navigation, never cache /api/*
+// Network-first with cache fallback for WebAPK standalone eligibility (never cache /api/*)
 self.addEventListener('fetch', (event) => {
   const { request } = event;
   if (request.method !== 'GET') return;
@@ -491,8 +494,10 @@ self.addEventListener('fetch', (event) => {
     event.respondWith(
       fetch(request)
         .then((response) => {
-          const clone = response.clone();
-          void caches.open(CACHE_NAME).then((cache) => cache.put('/index.html', clone));
+          if (response.ok) {
+            const clone = response.clone();
+            void caches.open(CACHE_NAME).then((cache) => cache.put('/index.html', clone));
+          }
           return response;
         })
         .catch(async () => {
@@ -504,18 +509,18 @@ self.addEventListener('fetch', (event) => {
   }
 
   event.respondWith(
-    caches.match(request).then((cached) => {
-      if (cached) return cached;
-      return fetch(request)
-        .then((response) => {
-          if (response.ok && response.type === 'basic') {
-            const clone = response.clone();
-            void caches.open(CACHE_NAME).then((cache) => cache.put(request, clone));
-          }
-          return response;
-        })
-        .catch(() => cached || Response.error());
-    })
+    fetch(request)
+      .then((response) => {
+        if (response.ok && response.type === 'basic') {
+          const clone = response.clone();
+          void caches.open(CACHE_NAME).then((cache) => cache.put(request, clone));
+        }
+        return response;
+      })
+      .catch(async () => {
+        const cached = await caches.match(request);
+        return cached || Response.error();
+      })
   );
 });
 
