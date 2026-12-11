@@ -22,7 +22,14 @@ export type StatusFilter = 'all' | 'pending' | 'completed';
 
 export type LeadMinutesOption = 1 | 2 | 5 | 10;
 
-export type BuiltinRingtoneKey = 'digital' | 'chime' | 'zen' | 'pulse' | 'radar';
+export type BuiltinRingtoneKey =
+  | 'digital'
+  | 'double-beep'
+  | 'siren'
+  | 'chime'
+  | 'zen'
+  | 'pulse'
+  | 'radar';
 
 export interface BuiltinRingtoneMeta {
   id: string; // "builtin:<key>"
@@ -62,6 +69,7 @@ export interface ActiveAlarmAlert {
   rowId: string;
   task: string;
   startTime: string;
+  timeLabel?: string;
   reason: string;
   leadMinutes: number;
   ringtoneName: string;
@@ -124,8 +132,20 @@ export const BUILTIN_RINGTONES: readonly BuiltinRingtoneMeta[] = [
   {
     id: 'builtin:digital',
     key: 'digital',
-    name: 'Classic Digital Alarm',
-    description: 'Loud quadruple-beep bedside alarm clock',
+    name: 'Classic Digital Siren',
+    description: 'Piercing 880Hz / 1174.66Hz square + triangle pulse every 0.7s',
+  },
+  {
+    id: 'builtin:double-beep',
+    key: 'double-beep',
+    name: 'Urgent Double-Beep',
+    description: 'Rapid high-pitch 1046.5Hz double-beep cadence every 0.6s',
+  },
+  {
+    id: 'builtin:siren',
+    key: 'siren',
+    name: 'Emergency Pulse',
+    description: 'Rising 750Hz to 1350Hz wake-up sweep every 0.8s',
   },
   {
     id: 'builtin:chime',
@@ -138,18 +158,6 @@ export const BUILTIN_RINGTONES: readonly BuiltinRingtoneMeta[] = [
     key: 'zen',
     name: 'Soft Zen Bell',
     description: 'Deep resonant singing-bowl tone',
-  },
-  {
-    id: 'builtin:pulse',
-    key: 'pulse',
-    name: 'Energetic Pulse',
-    description: 'Upbeat rhythmic synth alert',
-  },
-  {
-    id: 'builtin:radar',
-    key: 'radar',
-    name: 'Urgent Radar Beep',
-    description: 'High-contrast sonar radar ping',
   },
 ] as const;
 

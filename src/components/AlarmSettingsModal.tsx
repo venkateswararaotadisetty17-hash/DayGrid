@@ -21,6 +21,12 @@ import {
   LeadMinutesOption,
   NextAlarmPreview,
 } from '../types/schedule';
+import {
+  LOUD_ALARM_TONES,
+  LoudAlarmToneId,
+  mapLoudToneToRingtoneId,
+  mapRingtoneIdToLoudTone,
+} from '../lib/alarmAudio';
 import { startRingtonePlayback, stopLoudAlarm } from '../utils/alarmAudio';
 import { formatCountdown } from '../utils/storage';
 import { NotificationTimerButton } from './NotificationTimerButton';
@@ -51,6 +57,8 @@ interface AlarmSettingsModalProps {
   onRenameCustomRingtone: (id: string, nextName: string) => Promise<void>;
   onDeleteCustomRingtone: (id: string) => Promise<void>;
   onTestAlarm: () => void;
+  onTestLoudBeep: () => void;
+  onTestBrowserAlarmAndNotification: () => void;
   onTestLockScreenPush: () => void;
   testPushBusy: boolean;
 }
@@ -87,6 +95,8 @@ export function AlarmSettingsModal({
   onRenameCustomRingtone,
   onDeleteCustomRingtone,
   onTestAlarm,
+  onTestLoudBeep,
+  onTestBrowserAlarmAndNotification,
   onTestLockScreenPush,
   testPushBusy,
 }: AlarmSettingsModalProps) {
@@ -444,15 +454,72 @@ export function AlarmSettingsModal({
             </div>
           )}
 
-          {/* 3. Built-in Ringtones (5 Web Audio API tones) */}
-          <div className="space-y-2">
-            <div className="flex items-center justify-between">
-              <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                Built-in Ringtones
-              </h3>
-              <span className="text-[11px] text-slate-400 dark:text-slate-500">
-                Web Audio · Instant offline playback
-              </span>
+          {/* 3. Browser Alarm Tone & One-Click Sound + Notification Test */}
+          <div className="space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                  Browser Alarm Sound &amp; Tone
+                </h3>
+                <span className="text-[11px] text-slate-400 dark:text-slate-500">
+                  Zero-dependency Web Audio siren · Plays loudly offline &amp; in background tabs
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  if (previewingId) {
+                    stopLoudAlarm();
+                    setPreviewingId(null);
+                  }
+                  onTestLoudBeep();
+                }}
+                className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg text-xs font-semibold bg-slate-900 hover:bg-slate-800 dark:bg-slate-100 dark:hover:bg-white text-white dark:text-slate-900 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Volume2 className="w-3.5 h-3.5" />
+                <span>Test Loud Sound</span>
+              </button>
+            </div>
+
+            <div className="rounded-xl border border-slate-200/90 dark:border-slate-800 bg-slate-50/70 dark:bg-[#0D131F] p-3 space-y-2.5">
+              <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+                <label
+                  htmlFor="browser-alarm-tone-select"
+                  className="text-xs font-semibold text-slate-700 dark:text-slate-200 whitespace-nowrap"
+                >
+                  Browser Alarm Tone
+                </label>
+                <select
+                  id="browser-alarm-tone-select"
+                  value={mapRingtoneIdToLoudTone(activeRingtoneId)}
+                  onChange={(e) => {
+                    const toneId = e.target.value as LoudAlarmToneId;
+                    onSelectRingtone(mapLoudToneToRingtoneId(toneId));
+                  }}
+                  className="flex-1 h-9 px-3 rounded-lg text-xs font-medium border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#111723] text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-500 cursor-pointer"
+                >
+                  {LOUD_ALARM_TONES.map((tone) => (
+                    <option key={tone.id} value={tone.id}>
+                      {tone.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => {
+                  if (previewingId) {
+                    stopLoudAlarm();
+                    setPreviewingId(null);
+                  }
+                  onTestBrowserAlarmAndNotification();
+                }}
+                className="w-full h-9 px-3.5 rounded-lg text-xs font-semibold bg-red-600 hover:bg-red-700 text-white inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+              >
+                <BellRing className="w-3.5 h-3.5" />
+                <span>Test Browser Alarm &amp; Notification</span>
+              </button>
             </div>
 
             <div className="divide-y divide-slate-100 dark:divide-slate-800/90 rounded-xl border border-slate-200/90 dark:border-slate-800 overflow-hidden">

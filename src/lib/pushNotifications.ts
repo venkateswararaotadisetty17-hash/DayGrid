@@ -1,4 +1,4 @@
-import { LeadMinutesOption, ScheduleRow } from '../types/schedule';
+import { LeadMinutesOption, ScheduleRow, SnoozedAlarm } from '../types/schedule';
 import {
   formatTime12h,
   getTaskTriggerTimestamp,
@@ -290,7 +290,8 @@ export function buildUpcomingPushAlarms(
   loadDay: (dateKey: string) => ScheduleRow[],
   leadMinutes: LeadMinutesOption,
   alarmEnabled: boolean,
-  endTimeAlarmEnabled: boolean
+  endTimeAlarmEnabled: boolean,
+  snoozedAlarms: SnoozedAlarm[] = []
 ): SyncPushAlarmPayload[] {
   if (!alarmEnabled) return [];
 
@@ -299,6 +300,26 @@ export function buildUpcomingPushAlarms(
   const tomorrowKey = shiftDateKey(todayKey, 1);
   const dayAfterKey = shiftDateKey(todayKey, 2);
   const alarms: SyncPushAlarmPayload[] = [];
+
+  for (const snooze of snoozedAlarms) {
+    if (snooze.fireAtMs > now - 30_000) {
+      const fireDate = new Date(snooze.fireAtMs);
+      const hh = String(fireDate.getHours()).padStart(2, '0');
+      const mm = String(fireDate.getMinutes()).padStart(2, '0');
+      const timeLabel = formatTime12h(`${hh}:${mm}`);
+      alarms.push({
+        alertKey: snooze.alertKey,
+        triggerAtMs: snooze.fireAtMs,
+        dateKey: snooze.dateKey || todayKey,
+        rowId: snooze.rowId || 'snoozed',
+        alarmType: snooze.alarmType || 'start',
+        task: snooze.task || 'Scheduled Task',
+        timeLabel,
+        title: `Snoozed Alarm: ${snooze.task || 'Scheduled Task'}`,
+        body: `Snoozed reminder ringing at ${timeLabel}`,
+      });
+    }
+  }
 
   for (const dateKey of [todayKey, tomorrowKey, dayAfterKey]) {
     const rows = loadDay(dateKey);

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AlarmBanner } from './components/AlarmBanner';
+import { AlarmRingingModal } from './components/AlarmRingingModal';
 import { AlarmSettingsModal } from './components/AlarmSettingsModal';
 import { AnalyticsHeader } from './components/AnalyticsHeader';
 import { CompletionCelebration } from './components/CompletionCelebration';
@@ -31,15 +31,24 @@ import {
 import { playCelebrationChime } from './utils/celebrationSound';
 import {
   deleteCustomRingtone,
-  hasAlertBeenNotifiedInIDB,
   listCustomRingtones,
-  markAlertNotifiedInIDB,
   mirrorAllDaysToIndexedDB,
   mirrorDayToIndexedDB,
   renameCustomRingtone,
   saveCustomRingtone,
   syncServiceWorkerSchedules,
 } from './utils/idbSync';
+import {
+  AlarmEngine,
+  BrowserAlarmEngine,
+  mapRingtoneIdToLoudTone,
+  setSelectedLoudTone,
+  unlockAudio,
+} from './lib/alarmAudio';
+import {
+  fireBrowserAlarmNotification,
+  useBrowserTimerAlarm,
+} from './hooks/useBrowserTimerAlarm';
 import {
   buildUpcomingPushAlarms,
   ensurePushSubscription,
@@ -89,32 +98,6 @@ import {
 
 // Initialize default template & migrate any legacy schedules on first load
 ensureInitialized();
-
-const SESSION_NOTIFIED_KEY = 'daysheet:notified_alerts';
-
-function loadSessionNotifiedSet(): Set<string> {
-  try {
-    const raw = sessionStorage.getItem(SESSION_NOTIFIED_KEY);
-    if (!raw) return new Set();
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed)
-      ? new Set(parsed.filter((v) => typeof v === 'string'))
-      : new Set();
-  } catch {
-    return new Set();
-  }
-}
-
-function saveSessionNotifiedSet(set: Set<string>): void {
-  try {
-    sessionStorage.setItem(
-      SESSION_NOTIFIED_KEY,
-      JSON.stringify(Array.from(set).slice(-200))
-    );
-  } catch {
-    // Ignore storage restriction
-  }
-}
 
 function getInitialNotificationPermission(): NotificationPermission | 'unsupported' {
   if (typeof Notification === 'undefined') return 'unsupported';
@@ -182,9 +165,11 @@ export default function App() {
   // Toast with optional Undo
   const [toast, setToast] = useState<ToastNoticeState | null>(null);
   const toastTimerRef = useRef<number | null>(null);
-  const notifiedRef = useRef<Set<string>>(loadSessionNotifiedSet());
+  const activeAlarmRef = useRef<ActiveAlarmAlert | null>(null);
+  activeAlarmRef.current = activeAlarm;
   const snoozedRef = useRef<SnoozedAlarm[]>([]);
   snoozedRef.current = snoozedAlarms;
+  const snoozeAlarmRef = useRef<(alert: ActiveAlarmAlert) => void>(() => undefined);
 
   const showToast = useCallback(
     (
@@ -264,17 +249,21 @@ export default function App() {
     };
   }, []);
 
-  // Automatically unlock Web Audio API on first user tap/click/key
+  // Automatically unlock Web Audio API on first user tap/click/key anywhere on page
   useEffect(() => {
+    const detachEngineUnlock = AlarmEngine.attachGlobalUnlock();
     const handleGesture = () => {
-      void unlockAlarmAudio().then((ok) => {
-        if (ok) setAudioUnlocked(true);
+      void Promise.all([unlockAudio(), unlockAlarmAudio()]).then(([a, b]) => {
+        if (a || b) setAudioUnlocked(true);
       });
     };
     window.addEventListener('pointerdown', handleGesture, { passive: true });
+    window.addEventListener('touchstart', handleGesture, { passive: true });
     window.addEventListener('keydown', handleGesture, { passive: true });
     return () => {
+      detachEngineUnlock();
       window.removeEventListener('pointerdown', handleGesture);
+      window.removeEventListener('touchstart', handleGesture);
       window.removeEventListener('keydown', handleGesture);
     };
   }, []);
@@ -306,16 +295,61 @@ export default function App() {
     endTimeAlarmEnabled,
   ]);
 
-  // Handle deep-link URL params (?date=YYYY-MM-DD&taskId=...) when opened from an OS/Push notification
+  // Handle ?alarm=1&title=... auto-ring on launch AND deep-link ?date=...&taskId=... from push notifications
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
+    const alarmFlag = params.get('alarm');
+    const paramTitle = params.get('title')?.trim().slice(0, 140) || '';
+    const paramTime = params.get('time')?.trim().slice(0, 32) || '';
     const paramDate = params.get('date');
     const paramTaskId = params.get('taskId');
+
     if (paramDate && paramTaskId && /^\d{4}-\d{2}-\d{2}$/.test(paramDate)) {
       focusAndHighlightTask(paramDate, paramTaskId);
+    }
+
+    if (alarmFlag === '1') {
+      const resolvedTitle = paramTitle || 'DayGrid Routine Alarm';
+      const resolvedDate =
+        paramDate && /^\d{4}-\d{2}-\d{2}$/.test(paramDate) ? paramDate : getTodayKey();
+      const resolvedRowId = paramTaskId || 'push-alarm';
+      const matchedRow =
+        paramTaskId && resolvedDate
+          ? loadDaySchedule(resolvedDate).find((r) => r.id === paramTaskId)
+          : undefined;
+
+      setIsAlarmSettingsOpen(false);
+      setActiveAlarm({
+        alertKey: `push-launch:${Date.now()}`,
+        dateKey: resolvedDate,
+        rowId: resolvedRowId,
+        task: matchedRow?.task || resolvedTitle,
+        startTime: matchedRow?.startTime || '',
+        timeLabel:
+          paramTime || (matchedRow?.startTime ? formatTime12h(matchedRow.startTime) : ''),
+        reason: matchedRow?.reason || '',
+        leadMinutes,
+        ringtoneName: activeRingtoneName,
+      });
+
+      void AlarmEngine.startAlarm(
+        matchedRow?.task || resolvedTitle,
+        paramTime || (matchedRow?.startTime ? formatTime12h(matchedRow.startTime) : ''),
+        {
+          ringtoneId: activeRingtoneId,
+          volume: alarmVolume,
+          loop: alarmLoop,
+          maxDurationMs: 120_000,
+        }
+      );
+
+      window.history.replaceState({}, '', '/');
+    } else if (paramDate && paramTaskId && /^\d{4}-\d{2}-\d{2}$/.test(paramDate)) {
       window.history.replaceState({}, '', '/');
     }
-  }, [focusAndHighlightTask]);
+    // Run once on initial launch
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   // Automatically subscribe & register timezone whenever browser notifications are granted
   useEffect(() => {
@@ -346,7 +380,7 @@ export default function App() {
     });
   }, [showToast]);
 
-  // Debounce (500ms) & sync tasks, reminder interval, and upcoming alarms to /api/push/sync-tasks,
+  // Debounce (500ms) & sync tasks, reminder interval, snoozes, and upcoming alarms to /api/push/sync-tasks,
   // and immediately flush with keepalive if the user locks/closes the app before the debounce finishes.
   useEffect(() => {
     if (!backgroundPushEnabled) return;
@@ -358,7 +392,8 @@ export default function App() {
         (dKey) => (dKey === dateKey ? rows : loadDaySchedule(dKey)),
         leadMinutes,
         alarmEnabled,
-        endTimeAlarmEnabled
+        endTimeAlarmEnabled,
+        snoozedAlarms
       );
       void syncTasksToPushServer(
         {
@@ -400,20 +435,112 @@ export default function App() {
     alarmEnabled,
     leadMinutes,
     endTimeAlarmEnabled,
+    snoozedAlarms,
     dateKey,
     rows,
     storageVersion,
   ]);
 
-  // Listen for Service Worker notification action messages ("Mark Done" & "FOCUS_TASK")
+  // Listen for Service Worker messages ("BROWSER_ALARM_ACTION", "PLAY_LOUD_ALARM", "TRIGGER_LOUD_ALARM", "TASK_MARKED_DONE", "FOCUS_TASK")
   useEffect(() => {
     if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
 
     const handleSWMessage = (event: MessageEvent) => {
       const data = event.data as
-        | { type?: string; dateKey?: string; rowId?: string }
+        | {
+            type?: string;
+            action?: string;
+            title?: string;
+            time?: string;
+            timeLabel?: string;
+            dateKey?: string;
+            rowId?: string;
+            alertKey?: string;
+          }
         | undefined;
-      if (data?.type === 'TASK_MARKED_DONE' && data.dateKey && data.rowId) {
+
+      if (data?.type === 'BROWSER_ALARM_ACTION') {
+        const action = data.action === 'snooze' ? 'snooze' : 'stop';
+        if (action === 'snooze') {
+          const current = activeAlarmRef.current;
+          const snoozeTarget: ActiveAlarmAlert = current ?? {
+            alertKey: data.alertKey || `sw-snooze:${Date.now()}`,
+            dateKey:
+              data.dateKey && /^\d{4}-\d{2}-\d{2}$/.test(data.dateKey)
+                ? data.dateKey
+                : getTodayKey(),
+            rowId: data.rowId || 'snoozed',
+            task:
+              typeof data.title === 'string' && data.title.trim()
+                ? data.title.trim().slice(0, 140)
+                : 'Scheduled Task',
+            startTime: '',
+            timeLabel:
+              typeof data.time === 'string'
+                ? data.time
+                : typeof data.timeLabel === 'string'
+                  ? data.timeLabel
+                  : '',
+            reason: '',
+            leadMinutes,
+            ringtoneName: activeRingtoneName,
+          };
+          snoozeAlarmRef.current(snoozeTarget);
+        } else {
+          BrowserAlarmEngine.stopAlarm();
+          stopLoudAlarm();
+          setActiveAlarm(null);
+        }
+        return;
+      }
+
+      if (data?.type === 'PLAY_LOUD_ALARM' || data?.type === 'TRIGGER_LOUD_ALARM') {
+        const resolvedTitle =
+          typeof data.title === 'string' && data.title.trim()
+            ? data.title.trim().slice(0, 140)
+            : 'DayGrid Routine Alarm';
+        const rawTime = data.time || data.timeLabel || '';
+        const resolvedTime =
+          typeof rawTime === 'string' ? rawTime.trim().slice(0, 32) : '';
+        const resolvedDate =
+          data.dateKey && /^\d{4}-\d{2}-\d{2}$/.test(data.dateKey)
+            ? data.dateKey
+            : getTodayKey();
+        const resolvedRowId = data.rowId || 'push-alarm';
+        const matchedRow =
+          data.rowId && resolvedDate
+            ? loadDaySchedule(resolvedDate).find((r) => r.id === data.rowId)
+            : undefined;
+
+        if (data.dateKey && data.rowId) {
+          focusAndHighlightTask(data.dateKey, data.rowId);
+        }
+
+        setIsAlarmSettingsOpen(false);
+        setActiveAlarm({
+          alertKey: data.alertKey || `sw-push:${Date.now()}`,
+          dateKey: resolvedDate,
+          rowId: resolvedRowId,
+          task: matchedRow?.task || resolvedTitle,
+          startTime: matchedRow?.startTime || '',
+          timeLabel:
+            resolvedTime || (matchedRow?.startTime ? formatTime12h(matchedRow.startTime) : ''),
+          reason: matchedRow?.reason || '',
+          leadMinutes,
+          ringtoneName: activeRingtoneName,
+        });
+
+        void BrowserAlarmEngine.startAlarm(
+          matchedRow?.task || resolvedTitle,
+          resolvedTime || (matchedRow?.startTime ? formatTime12h(matchedRow.startTime) : ''),
+          {
+            ringtoneId: activeRingtoneId,
+            volume: alarmVolume,
+            loop: alarmLoop,
+            maxDurationMs: 120_000,
+          }
+        );
+      } else if (data?.type === 'TASK_MARKED_DONE' && data.dateKey && data.rowId) {
         const stored = loadDaySchedule(data.dateKey);
         const updated = stored.map((r) =>
           r.id === data.rowId ? { ...r, done: true } : r
@@ -426,6 +553,7 @@ export default function App() {
           }
           return curr;
         });
+        BrowserAlarmEngine.stopAlarm();
         stopLoudAlarm();
         setActiveAlarm((curr) => (curr?.rowId === data.rowId ? null : curr));
         setSnoozedAlarms((prev) => prev.filter((s) => s.rowId !== data.rowId));
@@ -438,7 +566,14 @@ export default function App() {
     return () => {
       navigator.serviceWorker.removeEventListener('message', handleSWMessage);
     };
-  }, [focusAndHighlightTask]);
+  }, [
+    activeRingtoneId,
+    activeRingtoneName,
+    alarmLoop,
+    alarmVolume,
+    focusAndHighlightTask,
+    leadMinutes,
+  ]);
 
   // Sync dark mode class on <html>
   useEffect(() => {
@@ -1009,41 +1144,117 @@ export default function App() {
     }
   }, [alarmEnabled, dateKey, endTimeAlarmEnabled, leadMinutes, rows, showToast, testPushBusy]);
 
+  const handleTestLoudBeep = useCallback(() => {
+    void unlockAudio().then((ok) => {
+      if (ok) setAudioUnlocked(true);
+    });
+    void BrowserAlarmEngine.previewAlarm(activeRingtoneId, alarmVolume);
+  }, [activeRingtoneId, alarmVolume]);
+
   const handleStopAlarm = useCallback(() => {
+    BrowserAlarmEngine.stopAlarm();
     stopLoudAlarm();
     setActiveAlarm(null);
   }, []);
 
+  const handleTestBrowserAlarmAndNotification = useCallback(async () => {
+    void unlockAudio().then((ok) => {
+      if (ok) setAudioUnlocked(true);
+    });
+    void BrowserAlarmEngine.previewAlarm(activeRingtoneId, alarmVolume);
+
+    const notified = await fireBrowserAlarmNotification({
+      title: '🔔 DayGrid Browser Alarm Test',
+      body: `Active siren: ${activeRingtoneName} · Tap Stop Alarm or Snooze 5m to test controls.`,
+      taskTitle: 'DayGrid Browser Alarm Test',
+      timeLabel: formatEpochHHMM(Date.now()),
+      rowId: 'browser-test',
+      dateKey,
+      alertKey: `browser-test:${Date.now()}`,
+      requestIfDefault: true,
+      onPermissionChange: setNotificationPermission,
+      onBodyClickFallback: handleStopAlarm,
+    });
+
+    if (notified) {
+      showToast('Playing 2s loud alarm + browser system notification!', {
+        tone: 'success',
+      });
+    } else if (typeof Notification !== 'undefined' && Notification.permission === 'denied') {
+      setNotificationPermission('denied');
+      showToast(
+        'Playing 2s loud alarm! Enable browser notifications in site settings to also see OS popups.',
+        { tone: 'neutral' }
+      );
+    } else {
+      showToast('Playing 2s loud browser alarm preview.', { tone: 'neutral' });
+    }
+  }, [activeRingtoneId, activeRingtoneName, alarmVolume, dateKey, handleStopAlarm, showToast]);
+
   const handleSnoozeAlarm = useCallback(
     (alert: ActiveAlarmAlert) => {
+      AlarmEngine.stopAlarm();
       stopLoudAlarm();
       setActiveAlarm(null);
-      const fireAtMs = Date.now() + 2 * 60_000;
+      const fireAtMs = Date.now() + 5 * 60_000;
       const snoozeEntry: SnoozedAlarm = {
         alertKey: `snooze:${alert.rowId}:${fireAtMs}`,
         fireAtMs,
-        dateKey: alert.dateKey,
-        rowId: alert.rowId,
-        task: alert.task,
+        dateKey: alert.dateKey || getTodayKey(),
+        rowId: alert.rowId || 'snoozed',
+        task: alert.task || 'Scheduled Task',
         startTime: alert.startTime,
         reason: alert.reason,
         leadMinutes: alert.leadMinutes,
         alarmType: alert.alarmType,
       };
-      setSnoozedAlarms((prev) => [
-        ...prev.filter((s) => s.rowId !== alert.rowId),
+      const nextSnoozes = [
+        ...snoozedRef.current.filter((s) => s.rowId !== snoozeEntry.rowId),
         snoozeEntry,
-      ]);
+      ];
+      setSnoozedAlarms(nextSnoozes);
+
+      if (backgroundPushEnabled) {
+        const todayKey = getTodayKey();
+        const todayRows = dateKey === todayKey ? rows : loadDaySchedule(todayKey);
+        const alarms = buildUpcomingPushAlarms(
+          (dKey) => (dKey === dateKey ? rows : loadDaySchedule(dKey)),
+          leadMinutes,
+          alarmEnabled,
+          endTimeAlarmEnabled,
+          nextSnoozes
+        );
+        void syncTasksToPushServer({
+          tasks: todayRows,
+          reminderMode: `${leadMinutes}m`,
+          date: todayKey,
+          alarmEnabled,
+          endTimeAlarmEnabled,
+          alarms,
+        });
+      }
+
       showToast(
-        `Snoozed "${alert.task || 'Task'}" — will ring again at ${formatEpochHHMM(fireAtMs)}.`,
+        `Snoozed "${alert.task || 'Task'}" for 5 min — will ring again at ${formatEpochHHMM(fireAtMs)}.`,
         { tone: 'neutral' }
       );
     },
-    [showToast]
+    [
+      alarmEnabled,
+      backgroundPushEnabled,
+      dateKey,
+      endTimeAlarmEnabled,
+      leadMinutes,
+      rows,
+      showToast,
+    ]
   );
+
+  snoozeAlarmRef.current = handleSnoozeAlarm;
 
   const handleMarkDoneFromAlarm = useCallback(
     (targetDateKey: string, rowId: string) => {
+      BrowserAlarmEngine.stopAlarm();
       stopLoudAlarm();
       setActiveAlarm(null);
       setSnoozedAlarms((prev) => prev.filter((s) => s.rowId !== rowId));
@@ -1059,187 +1270,38 @@ export default function App() {
     [dateKey, persistDay, rows, showToast]
   );
 
-  // 1-second precision alarm scheduler (checks Today + Tomorrow midnight wrap + 2-min Snoozes)
-  useEffect(() => {
-    const triggerAlertNow = (payload: ActiveAlarmAlert, categoryLabel?: string) => {
-      setIsAlarmSettingsOpen(false);
-      setActiveAlarm(payload);
-      void startRingtonePlayback({
-        ringtoneId: activeRingtoneId,
-        volume: alarmVolume,
-        loop: alarmLoop,
-        maxDurationMs: 60_000,
-        onEnded: () => {
-          if (!alarmLoop) return;
-          setActiveAlarm((curr) => (curr?.alertKey === payload.alertKey ? null : curr));
-        },
-      });
+  const handleTriggerScheduledAlarm = useCallback((payload: ActiveAlarmAlert) => {
+    setIsAlarmSettingsOpen(false);
+    setActiveAlarm(payload);
+  }, []);
 
-      const isEnd = payload.alarmType === 'end';
-      const title = payload.isSnoozed
-        ? `Snoozed ${isEnd ? 'End Time' : 'Alarm'}: ${payload.task || 'Scheduled Task'}`
-        : isEnd
-          ? `End Time Reached: ${payload.task || 'Scheduled Task'}`
-          : `Starts in ${payload.leadMinutes} min: ${payload.task || 'Scheduled Task'}`;
-      const body = [
-        payload.startTime
-          ? `${isEnd ? 'End Time' : 'Start Time'}: ${formatTime12h(payload.startTime)}${
-              categoryLabel ? ` (${categoryLabel})` : ''
-            }`
-          : '',
-        payload.reason.trim() ? `Note: ${payload.reason.trim()}` : '',
-      ]
-        .filter(Boolean)
-        .join('\n');
+  const handleClearAlarmIfMatches = useCallback((alertKey: string) => {
+    setActiveAlarm((curr) => (curr?.alertKey === alertKey ? null : curr));
+  }, []);
 
-      void dispatchNativeNotification(title, body, `daysheet-alarm:${payload.alertKey}`, {
-        url: '/',
-        dateKey: payload.dateKey,
-        rowId: payload.rowId,
-      });
-    };
+  const handleConsumeDueSnoozes = useCallback((now: number) => {
+    setSnoozedAlarms((prev) => prev.filter((s) => now < s.fireAtMs));
+  }, []);
 
-    const tickAndCheck = async () => {
-      const now = Date.now();
-      setNowMs(now);
-      if (!alarmEnabled) return;
-
-      // 1) Check due 2-minute snoozed alarms
-      const dueSnoozes = snoozedRef.current.filter((s) => now >= s.fireAtMs);
-      if (dueSnoozes.length > 0) {
-        setSnoozedAlarms((prev) => prev.filter((s) => now < s.fireAtMs));
-        for (const snooze of dueSnoozes) {
-          triggerAlertNow({
-            alertKey: snooze.alertKey,
-            dateKey: snooze.dateKey,
-            rowId: snooze.rowId,
-            task: snooze.task,
-            startTime: snooze.startTime,
-            reason: snooze.reason,
-            leadMinutes: snooze.leadMinutes,
-            ringtoneName: activeRingtoneName,
-            alarmType: snooze.alarmType,
-            isSnoozed: true,
-          });
-        }
-      }
-
-      // 2) Check scheduled unchecked tasks across Today & Tomorrow (handles 00:00 -> 23:55 rollover)
-      const todayKey = getTodayKey();
-      const tomorrowKey = shiftDateKey(todayKey, 1);
-      const checkPairs: Array<{ dKey: string; list: ScheduleRow[] }> = [
-        { dKey: todayKey, list: dateKey === todayKey ? rows : loadDaySchedule(todayKey) },
-        {
-          dKey: tomorrowKey,
-          list: dateKey === tomorrowKey ? rows : loadDaySchedule(tomorrowKey),
-        },
-      ];
-
-      for (const { dKey, list } of checkPairs) {
-        for (const row of list) {
-          if (row.done) continue;
-
-          // 2a) Start Time Alarm (leadMinutes before startTime)
-          if (row.startTime) {
-            const triggerMs = getTaskTriggerTimestamp(dKey, row.startTime, leadMinutes);
-            if (triggerMs !== null && now >= triggerMs && now < triggerMs + 60_000) {
-              const alertKey = `${dKey}:${row.id}:${row.startTime}:${leadMinutes}`;
-              if (!notifiedRef.current.has(alertKey)) {
-                const alreadyInIDB = await hasAlertBeenNotifiedInIDB(alertKey);
-                if (alreadyInIDB) {
-                  notifiedRef.current.add(alertKey);
-                } else {
-                  notifiedRef.current.add(alertKey);
-                  saveSessionNotifiedSet(notifiedRef.current);
-                  void markAlertNotifiedInIDB(alertKey);
-
-                  triggerAlertNow(
-                    {
-                      alertKey,
-                      dateKey: dKey,
-                      rowId: row.id,
-                      task: row.task || 'Scheduled Task',
-                      startTime: row.startTime,
-                      reason: row.reason,
-                      leadMinutes,
-                      ringtoneName: activeRingtoneName,
-                      alarmType: 'start',
-                    },
-                    row.category
-                  );
-                }
-              }
-            }
-          }
-
-          // 2b) Optional End Time Alarm (at exact endTime)
-          if (isRowEndTimeAlarmActive(row, endTimeAlarmEnabled)) {
-            const endTriggerMs = getTaskTriggerTimestamp(dKey, row.endTime, 0);
-            if (
-              endTriggerMs !== null &&
-              now >= endTriggerMs &&
-              now < endTriggerMs + 60_000
-            ) {
-              const alertKey = `${dKey}:${row.id}:end:${row.endTime}`;
-              if (!notifiedRef.current.has(alertKey)) {
-                const alreadyInIDB = await hasAlertBeenNotifiedInIDB(alertKey);
-                if (alreadyInIDB) {
-                  notifiedRef.current.add(alertKey);
-                } else {
-                  notifiedRef.current.add(alertKey);
-                  saveSessionNotifiedSet(notifiedRef.current);
-                  void markAlertNotifiedInIDB(alertKey);
-
-                  triggerAlertNow(
-                    {
-                      alertKey,
-                      dateKey: dKey,
-                      rowId: row.id,
-                      task: row.task || 'Scheduled Task',
-                      startTime: row.endTime,
-                      reason: row.reason,
-                      leadMinutes: 0,
-                      ringtoneName: activeRingtoneName,
-                      alarmType: 'end',
-                    },
-                    row.category
-                  );
-                }
-              }
-            }
-          }
-        }
-      }
-    };
-
-    void tickAndCheck();
-    const intervalId = window.setInterval(() => {
-      void tickAndCheck();
-    }, 1000);
-
-    const handleVisibility = () => {
-      if (document.visibilityState === 'visible') {
-        void tickAndCheck();
-      }
-    };
-    document.addEventListener('visibilitychange', handleVisibility);
-
-    return () => {
-      window.clearInterval(intervalId);
-      document.removeEventListener('visibilitychange', handleVisibility);
-    };
-  }, [
+  // High-precision 1-second wall-clock scheduler + simultaneous Web Audio siren & browser OS notification
+  useBrowserTimerAlarm({
+    alarmEnabled,
+    dateKey,
+    rows,
+    leadMinutes,
+    endTimeAlarmEnabled,
     activeRingtoneId,
     activeRingtoneName,
-    alarmEnabled,
-    alarmLoop,
     alarmVolume,
-    dateKey,
-    dispatchNativeNotification,
-    endTimeAlarmEnabled,
-    leadMinutes,
-    rows,
-  ]);
+    alarmLoop,
+    snoozedAlarms,
+    activeAlarm,
+    onTickNow: setNowMs,
+    onTriggerAlarm: handleTriggerScheduledAlarm,
+    onClearAlarmIfMatches: handleClearAlarmIfMatches,
+    onConsumeDueSnoozes: handleConsumeDueSnoozes,
+    onNotificationBodyStop: handleStopAlarm,
+  });
 
   // Global keyboard shortcuts (Alt+N add row, Alt+Left / Alt+Right navigate dates)
   useEffect(() => {
@@ -1547,8 +1609,8 @@ export default function App() {
         onClearFilters={handleClearFilters}
       />
 
-      {/* Interactive Centered Ringing Alarm Modal */}
-      <AlarmBanner
+      {/* High-Visibility Ringing Alarm Modal */}
+      <AlarmRingingModal
         alert={activeAlarm}
         onStopAlarm={handleStopAlarm}
         onSnoozeAlarm={handleSnoozeAlarm}
@@ -1576,8 +1638,11 @@ export default function App() {
         onChangeLeadMinutes={handleChangeLeadMinutes}
         onSelectRingtone={(id) => {
           setActiveRingtoneId(id);
-          void unlockAlarmAudio().then((ok) => {
-            if (ok) setAudioUnlocked(true);
+          if (id.startsWith('builtin:')) {
+            setSelectedLoudTone(mapRingtoneIdToLoudTone(id));
+          }
+          void Promise.all([unlockAudio(), unlockAlarmAudio()]).then(([a, b]) => {
+            if (a || b) setAudioUnlocked(true);
           });
         }}
         onChangeAlarmVolume={setAlarmVolume}
@@ -1587,6 +1652,8 @@ export default function App() {
         onRenameCustomRingtone={handleRenameCustomRingtone}
         onDeleteCustomRingtone={handleDeleteCustomRingtone}
         onTestAlarm={handleTestAlarm}
+        onTestLoudBeep={handleTestLoudBeep}
+        onTestBrowserAlarmAndNotification={() => void handleTestBrowserAlarmAndNotification()}
         onTestLockScreenPush={() => void handleTestLockScreenPush()}
         testPushBusy={testPushBusy}
       />

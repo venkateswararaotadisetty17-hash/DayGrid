@@ -524,7 +524,7 @@ self.addEventListener('push', (event) => {
   let payload: SWPushPayload & { tag?: string } = {
     title: 'DayGrid Alarm',
     body: 'Time for your routine!',
-    url: '/',
+    url: '/?alarm=1',
   };
   if (event.data) {
     try {
@@ -540,14 +540,20 @@ self.addEventListener('push', (event) => {
     }
   }
 
+  const isCelebration = payload.type === 'COMPLETION_CELEBRATION';
   const title = payload.title || 'DayGrid Alarm';
   const body = payload.body || 'Time for your routine!';
+  const alarmTitle = payload.task || title;
+  const defaultAlarmUrl = isCelebration
+    ? '/'
+    : `/?alarm=1&title=${encodeURIComponent(alarmTitle)}${
+        payload.timeLabel ? `&time=${encodeURIComponent(payload.timeLabel)}` : ''
+      }`;
   const safeUrl =
     typeof payload.url === 'string' && payload.url.startsWith('/')
       ? payload.url
-      : buildSafeTaskUrl(payload.dateKey, payload.rowId);
+      : defaultAlarmUrl;
   const hasTaskTarget = Boolean(payload.dateKey && payload.rowId);
-  const isCelebration = payload.type === 'COMPLETION_CELEBRATION';
 
   const options: NotificationOptions & {
     vibrate?: number[];
@@ -566,23 +572,47 @@ self.addEventListener('push', (event) => {
     requireInteraction: !isCelebration,
     renotify: true,
     silent: false,
-    vibrate: isCelebration ? [200, 100, 200, 100, 400] : [400, 150, 400, 150, 400],
+    vibrate: isCelebration
+      ? [200, 100, 200, 100, 400]
+      : [500, 200, 500, 200, 500, 200, 500],
     data: {
-      url: safeUrl || '/',
+      url: safeUrl || '/?alarm=1',
+      title: alarmTitle,
+      timeLabel: payload.timeLabel || '',
       dateKey: payload.dateKey,
       rowId: payload.rowId,
       alertKey: payload.alertKey,
+      type: payload.type,
     },
-    actions: hasTaskTarget
-      ? [
-          { action: 'open', title: 'Open DayGrid' },
-          { action: 'mark-done', title: 'Mark Done' },
-        ]
-      : [{ action: 'open', title: 'Open DayGrid' }],
+    actions: isCelebration
+      ? [{ action: 'open', title: 'Open DayGrid' }]
+      : hasTaskTarget
+        ? [
+            { action: 'open', title: 'Stop / Open Alarm' },
+            { action: 'snooze', title: 'Snooze 5m' },
+          ]
+        : [{ action: 'open', title: 'Stop / Open Alarm' }],
   };
 
   event.waitUntil(
     self.registration.showNotification(title, options).then(async () => {
+      if (!isCelebration) {
+        const openClients = await self.clients.matchAll({
+          type: 'window',
+          includeUncontrolled: true,
+        });
+        for (const client of openClients) {
+          client.postMessage({
+            type: 'PLAY_LOUD_ALARM',
+            title: alarmTitle,
+            time: payload.timeLabel || '',
+            timeLabel: payload.timeLabel || '',
+            dateKey: payload.dateKey,
+            rowId: payload.rowId,
+            alertKey: payload.alertKey,
+          });
+        }
+      }
       if (payload.type === 'TASK_ALARM' && payload.alertKey) {
         let db: IDBDatabase | null = null;
         try {
@@ -628,13 +658,18 @@ self.addEventListener('periodicsync', (event: Event) => {
   }
 });
 
-// Open or focus DayGrid directly to the triggered task when user taps a notification
+// Open or focus DayGrid and handle Stop Alarm / Snooze 5m / Push wake-up clicks
 self.addEventListener('notificationclick', (event) => {
   const notification = event.notification;
   const payload = (notification.data || {}) as {
+    source?: string;
     url?: string;
+    title?: string;
+    timeLabel?: string;
     dateKey?: string;
     rowId?: string;
+    alertKey?: string;
+    type?: string;
   };
   notification.close();
 
@@ -643,29 +678,82 @@ self.addEventListener('notificationclick', (event) => {
     return;
   }
 
+  const isCelebration = payload.type === 'COMPLETION_CELEBRATION';
+  const isBrowserTimerNotif =
+    payload.source === 'browser-timer' ||
+    (typeof notification.tag === 'string' && notification.tag.startsWith('daygrid-timer-'));
+  const isDirectAction = event.action === 'stop' || event.action === 'snooze';
+
+  if (!isCelebration && (isDirectAction || isBrowserTimerNotif)) {
+    const resolvedAction = event.action === 'snooze' ? 'snooze' : 'stop';
+    event.waitUntil(
+      self.clients
+        .matchAll({ type: 'window', includeUncontrolled: true })
+        .then(async (windowClients) => {
+          if (windowClients.length > 0) {
+            for (const client of windowClients) {
+              client.postMessage({
+                type: 'BROWSER_ALARM_ACTION',
+                action: resolvedAction,
+                title: payload.title || 'DayGrid Alarm',
+                time: payload.timeLabel || '',
+                dateKey: payload.dateKey,
+                rowId: payload.rowId,
+                alertKey: payload.alertKey,
+              });
+            }
+            for (const client of windowClients) {
+              if ('focus' in client) {
+                await client.focus();
+                return client;
+              }
+            }
+          }
+          return self.clients.openWindow('/');
+        })
+    );
+    return;
+  }
+
   const targetUrl =
     typeof payload.url === 'string' && payload.url.startsWith('/')
       ? payload.url
-      : buildSafeTaskUrl(payload.dateKey, payload.rowId);
+      : isCelebration
+        ? '/'
+        : `/?alarm=1&title=${encodeURIComponent(payload.title || 'DayGrid Alarm')}`;
 
   event.waitUntil(
     self.clients
       .matchAll({ type: 'window', includeUncontrolled: true })
       .then(async (windowClients) => {
-        for (const client of windowClients) {
-          if ('focus' in client) {
-            await client.focus();
-            if (payload.dateKey && payload.rowId) {
+        if (windowClients.length > 0) {
+          for (const client of windowClients) {
+            if (!isCelebration) {
+              client.postMessage({
+                type: 'PLAY_LOUD_ALARM',
+                title: payload.title || 'DayGrid Alarm',
+                time: payload.timeLabel || '',
+                timeLabel: payload.timeLabel || '',
+                dateKey: payload.dateKey,
+                rowId: payload.rowId,
+                alertKey: payload.alertKey,
+              });
+            } else if (payload.dateKey && payload.rowId) {
               client.postMessage({
                 type: 'FOCUS_TASK',
                 dateKey: payload.dateKey,
                 rowId: payload.rowId,
               });
             }
-            return client;
+          }
+          for (const client of windowClients) {
+            if ('focus' in client) {
+              await client.focus();
+              return client;
+            }
           }
         }
-        return self.clients.openWindow(targetUrl || '/');
+        return self.clients.openWindow(targetUrl || '/?alarm=1');
       })
   );
 });

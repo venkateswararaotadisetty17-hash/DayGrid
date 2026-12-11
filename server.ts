@@ -737,7 +737,7 @@ async function runPushDispatchCycle(): Promise<void> {
         timeLabel: alarm.timeLabel,
         title: alarm.title,
         body: alarm.body,
-        url: `/?date=${encodeURIComponent(alarm.dateKey)}&taskId=${encodeURIComponent(alarm.rowId)}`,
+        url: `/?alarm=1&title=${encodeURIComponent(alarm.task)}&time=${encodeURIComponent(alarm.timeLabel)}&date=${encodeURIComponent(alarm.dateKey)}&taskId=${encodeURIComponent(alarm.rowId)}`,
         sentAt: now,
       };
 
@@ -983,10 +983,11 @@ async function startServer(): Promise<void> {
     const leadLabel = Number.isFinite(lead) && lead > 0 ? `${lead}m` : '1m';
     const dateKey = clampString(body?.dateKey, 16);
     const rowId = clampString(body?.rowId, 80);
+    const testTitle = `DayGrid Alarm Test (${leadLabel})`;
     const targetUrl =
       /^\d{4}-\d{2}-\d{2}$/.test(dateKey) && rowId
-        ? `/?date=${encodeURIComponent(dateKey)}&taskId=${encodeURIComponent(rowId)}`
-        : '/';
+        ? `/?alarm=1&title=${encodeURIComponent(testTitle)}&date=${encodeURIComponent(dateKey)}&taskId=${encodeURIComponent(rowId)}`
+        : `/?alarm=1&title=${encodeURIComponent(testTitle)}`;
 
     const rawDelay = body?.delayMs === undefined ? 5000 : Number(body.delayMs);
     const delayMs =

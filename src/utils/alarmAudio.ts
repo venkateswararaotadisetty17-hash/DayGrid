@@ -1,4 +1,5 @@
 import { BuiltinRingtoneKey } from '../types/schedule';
+import { AlarmEngine, mapRingtoneIdToLoudTone } from '../lib/alarmAudio';
 import { getCustomRingtone } from './idbSync';
 
 /**
@@ -40,19 +41,20 @@ function createLoudnessCurve(drive = 2.4): Float32Array<ArrayBuffer> {
 }
 
 export function isAudioUnlocked(): boolean {
-  return Boolean(sharedCtx && sharedCtx.state === 'running');
+  return AlarmEngine.isAudioUnlocked() || Boolean(sharedCtx && sharedCtx.state === 'running');
 }
 
 export async function unlockAlarmAudio(): Promise<boolean> {
+  const engineUnlocked = await AlarmEngine.unlockAudio();
   try {
     const ctx = getAudioContext();
-    if (!ctx) return false;
+    if (!ctx) return engineUnlocked;
     if (ctx.state === 'suspended') {
       await ctx.resume();
     }
-    return ctx.state === 'running';
+    return engineUnlocked || ctx.state === 'running';
   } catch {
-    return false;
+    return engineUnlocked;
   }
 }
 
@@ -285,6 +287,8 @@ function playBuiltinCycle(
 
 export interface PlayRingtoneOptions {
   ringtoneId: string;
+  taskTitle?: string;
+  taskTime?: string;
   volume?: number;
   loop?: boolean;
   maxDurationMs?: number;
@@ -299,13 +303,30 @@ export async function startRingtonePlayback(
 ): Promise<boolean> {
   const {
     ringtoneId,
+    taskTitle = 'DayGrid Alarm',
+    taskTime = '',
     volume = 1.0,
     loop = true,
-    maxDurationMs = 60_000,
+    maxDurationMs = 120_000,
     onEnded,
   } = options;
 
   stopLoudAlarm();
+
+  // Route the 3 loud built-in Web Audio alarm tones directly through BrowserAlarmEngine
+  if (
+    ringtoneId === 'builtin:digital' ||
+    ringtoneId === 'builtin:double-beep' ||
+    ringtoneId === 'builtin:siren'
+  ) {
+    return AlarmEngine.startAlarm(taskTitle, taskTime, {
+      toneId: mapRingtoneIdToLoudTone(ringtoneId),
+      volume,
+      loop,
+      maxDurationMs,
+      onEnded,
+    });
+  }
 
   // Handle custom uploaded audio stored in IndexedDB
   if (ringtoneId.startsWith('custom:')) {
@@ -388,6 +409,7 @@ export async function startRingtonePlayback(
 }
 
 export function stopLoudAlarm(): void {
+  AlarmEngine.stopAlarm();
   ringing = false;
 
   if (alarmLoopTimer !== null) {
@@ -433,5 +455,5 @@ export function stopLoudAlarm(): void {
 }
 
 export function isAlarmRinging(): boolean {
-  return ringing;
+  return ringing || AlarmEngine.isRinging();
 }
