@@ -430,35 +430,36 @@ self.addEventListener('fetch', (event) => {
   );
 });
 
-// Server-driven Web Push (VAPID)
+// Server-driven Web Push (VAPID): wakes the Service Worker even when closed or locked
 self.addEventListener('push', (event) => {
   const handlePush = async () => {
-    let payload = {};
-    if (event.data) {
-      try {
-        payload = event.data.json();
-      } catch {
-        const rawText = event.data.text();
-        payload = {
-          type: 'DEVTOOLS_PUSH',
-          title: 'DayGrid Reminder',
-          body: rawText || 'You have an upcoming scheduled task.',
-        };
+    let data = {
+      title: 'DayGrid Reminder',
+      body: 'You have a pending task!',
+      url: '/',
+    };
+    try {
+      if (event.data) {
+        data = { ...data, ...event.data.json() };
+      }
+    } catch {
+      if (event.data) {
+        data.body = event.data.text() || data.body;
       }
     }
 
-    const isTaskAlarm = payload.type === 'TASK_ALARM' && Boolean(payload.alertKey);
+    const isTaskAlarm = data.type === 'TASK_ALARM' && Boolean(data.alertKey);
 
-    if (isTaskAlarm && payload.alertKey) {
+    if (isTaskAlarm && data.alertKey) {
       let db = null;
       try {
         db = await openIDB();
-        const alreadyFired = await hasNotified(db, payload.alertKey);
+        const alreadyFired = await hasNotified(db, data.alertKey);
         if (alreadyFired) {
           db.close();
           return;
         }
-        await markNotified(db, payload.alertKey);
+        await markNotified(db, data.alertKey);
       } catch {
         // Proceed even if IDB read fails
       } finally {
@@ -466,37 +467,43 @@ self.addEventListener('push', (event) => {
       }
     }
 
-    const title = payload.title || 'DayGrid Task Reminder';
-    const body = payload.body || 'Open DayGrid to view your scheduled task.';
-    const safeUrl = buildSafeTaskUrl(payload.dateKey, payload.rowId);
-    const hasTaskTarget = Boolean(payload.dateKey && payload.rowId);
-    const isCelebration = payload.type === 'COMPLETION_CELEBRATION';
+    const safeUrl =
+      typeof data.url === 'string' && data.url.startsWith('/')
+        ? data.url
+        : buildSafeTaskUrl(data.dateKey, data.rowId);
+    const hasTaskTarget = Boolean(data.dateKey && data.rowId);
+    const isCelebration = data.type === 'COMPLETION_CELEBRATION';
 
-    await self.registration.showNotification(title, {
-      body,
+    const options = {
+      body: data.body || 'You have a pending task!',
       icon: '/icon-192.png',
       badge: '/icon-192.png',
-      tag: isCelebration
-        ? `daysheet-celebration:${payload.dateKey || 'today'}`
-        : payload.alertKey
-          ? `daysheet-alarm:${payload.alertKey}`
-          : `daysheet-push:${Date.now()}`,
-      requireInteraction: !isCelebration,
+      tag:
+        data.tag ||
+        (isCelebration
+          ? `daysheet-celebration:${data.dateKey || 'today'}`
+          : data.alertKey
+            ? `daysheet-alarm:${data.alertKey}`
+            : 'daygrid-reminder'),
       renotify: true,
-      vibrate: isCelebration ? [200, 100, 200, 100, 400] : [600, 150, 600, 150, 800],
+      requireInteraction: !isCelebration,
+      vibrate: isCelebration ? [200, 100, 200, 100, 400] : [300, 100, 300, 100, 300],
+      silent: false,
       data: {
-        url: safeUrl,
-        dateKey: payload.dateKey,
-        rowId: payload.rowId,
-        alertKey: payload.alertKey,
+        url: safeUrl || '/',
+        dateKey: data.dateKey,
+        rowId: data.rowId,
+        alertKey: data.alertKey,
       },
       actions: hasTaskTarget
         ? [
-            { action: 'open', title: 'Open Task' },
+            { action: 'open', title: 'Open DayGrid' },
             { action: 'mark-done', title: 'Mark Done' },
           ]
         : [{ action: 'open', title: 'Open DayGrid' }],
-    });
+    };
+
+    await self.registration.showNotification(data.title || 'DayGrid Reminder', options);
   };
 
   event.waitUntil(handlePush());
@@ -543,7 +550,10 @@ self.addEventListener('notificationclick', (event) => {
     return;
   }
 
-  const targetUrl = buildSafeTaskUrl(payload.dateKey, payload.rowId);
+  const targetUrl =
+    typeof payload.url === 'string' && payload.url.startsWith('/')
+      ? payload.url
+      : buildSafeTaskUrl(payload.dateKey, payload.rowId);
 
   event.waitUntil(
     self.clients
@@ -562,7 +572,7 @@ self.addEventListener('notificationclick', (event) => {
             return client;
           }
         }
-        return self.clients.openWindow(targetUrl);
+        return self.clients.openWindow(targetUrl || '/');
       })
   );
 });

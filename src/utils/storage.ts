@@ -404,11 +404,11 @@ export function saveTheme(theme: 'light' | 'dark'): void {
 export function loadLeadMinutes(): LeadMinutesOption {
   try {
     const raw = Number(localStorage.getItem(LEAD_MINUTES_KEY));
-    if (raw === 1 || raw === 5 || raw === 10) return raw;
+    if (raw === 1 || raw === 2 || raw === 5 || raw === 10) return raw;
   } catch {
-    // Default 5 minutes
+    // Default 1 minute
   }
-  return 5;
+  return 1;
 }
 
 export function saveLeadMinutes(minutes: LeadMinutesOption): void {
@@ -733,7 +733,12 @@ export function importBackupFromJSON(
   let importedRows = 0;
   let hasTemplate = false;
 
-  if (record.leadMinutes === 1 || record.leadMinutes === 5 || record.leadMinutes === 10) {
+  if (
+    record.leadMinutes === 1 ||
+    record.leadMinutes === 2 ||
+    record.leadMinutes === 5 ||
+    record.leadMinutes === 10
+  ) {
     saveLeadMinutes(record.leadMinutes);
   }
 

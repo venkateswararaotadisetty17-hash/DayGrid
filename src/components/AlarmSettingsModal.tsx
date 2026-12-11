@@ -7,8 +7,6 @@ import {
   Pencil,
   Play,
   Repeat,
-  Send,
-  Smartphone,
   Square,
   Trash2,
   Upload,
@@ -52,11 +50,6 @@ interface AlarmSettingsModalProps {
   onRenameCustomRingtone: (id: string, nextName: string) => Promise<void>;
   onDeleteCustomRingtone: (id: string) => Promise<void>;
   onTestAlarm: () => void;
-  backgroundPushSupported: boolean;
-  backgroundPushEnabled: boolean;
-  backgroundPushBusy: boolean;
-  onToggleBackgroundPush: () => void;
-  onTestBackgroundPush: () => void;
 }
 
 function formatFileSize(bytes: number): string {
@@ -91,11 +84,6 @@ export function AlarmSettingsModal({
   onRenameCustomRingtone,
   onDeleteCustomRingtone,
   onTestAlarm,
-  backgroundPushSupported,
-  backgroundPushEnabled,
-  backgroundPushBusy,
-  onToggleBackgroundPush,
-  onTestBackgroundPush,
 }: AlarmSettingsModalProps) {
   const [previewingId, setPreviewingId] = useState<string | null>(null);
   const [uploadName, setUploadName] = useState('');
@@ -304,7 +292,7 @@ export function AlarmSettingsModal({
                     type="button"
                     aria-pressed={leadMinutes === mins}
                     onClick={() => onChangeLeadMinutes(mins)}
-                    className={`h-8 min-w-[52px] px-3 rounded-lg text-xs font-mono-tabular font-semibold transition-colors cursor-pointer ${
+                    className={`h-8 min-w-[44px] sm:min-w-[50px] px-2.5 sm:px-3 rounded-lg text-xs font-mono-tabular font-semibold transition-colors cursor-pointer ${
                       leadMinutes === mins
                         ? 'bg-[#2563EB] text-white shadow-xs'
                         : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
@@ -709,10 +697,10 @@ export function AlarmSettingsModal({
                     </p>
                     <p className="text-[11px] text-slate-500 dark:text-slate-400">
                       {notificationPermission === 'granted'
-                        ? 'Enabled for desktop & lock-screen alerts'
+                        ? 'Enabled automatically for desktop, lock-screen & closed-app alerts'
                         : notificationPermission === 'denied'
                           ? 'Blocked in browser site settings (in-app alarm still works)'
-                          : 'Allow native OS alerts alongside the on-screen modal'}
+                          : 'Allow once to automatically enable lock-screen & background alerts'}
                     </p>
                   </div>
                 </div>
@@ -725,59 +713,6 @@ export function AlarmSettingsModal({
                     {notificationPermission === 'denied' ? 'Blocked' : 'Allow'}
                   </button>
                 )}
-              </div>
-            )}
-
-            {/* Background Web Push (Closed Tab & Lock-Screen Wake-Up) */}
-            {backgroundPushSupported && (
-              <div className="flex flex-wrap items-center justify-between gap-3 pt-2.5 border-t border-slate-100 dark:border-slate-800">
-                <div className="flex items-center gap-2 min-w-0 flex-1">
-                  <Smartphone className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
-                  <div className="min-w-0">
-                    <p className="text-xs font-semibold text-slate-800 dark:text-slate-200">
-                      Background Push Alerts
-                    </p>
-                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                      {backgroundPushEnabled
-                        ? 'Active — delivers reminders even when this tab or browser is closed'
-                        : 'Wake the Service Worker via Web Push when tabs are closed or locked'}
-                    </p>
-                  </div>
-                </div>
-
-                <div className="flex items-center gap-2 shrink-0">
-                  {backgroundPushEnabled && (
-                    <button
-                      type="button"
-                      disabled={backgroundPushBusy}
-                      onClick={onTestBackgroundPush}
-                      className="inline-flex items-center gap-1 h-8 px-2.5 rounded-lg text-xs font-semibold bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/60 disabled:opacity-50 transition-colors whitespace-nowrap cursor-pointer"
-                    >
-                      <Send className="w-3 h-3" />
-                      <span>Test Push</span>
-                    </button>
-                  )}
-
-                  <button
-                    type="button"
-                    role="switch"
-                    disabled={backgroundPushBusy}
-                    aria-checked={backgroundPushEnabled}
-                    aria-label="Toggle closed-tab background Web Push alerts"
-                    onClick={onToggleBackgroundPush}
-                    className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors shrink-0 disabled:opacity-50 cursor-pointer ${
-                      backgroundPushEnabled
-                        ? 'bg-emerald-600'
-                        : 'bg-slate-300 dark:bg-slate-700'
-                    }`}
-                  >
-                    <span
-                      className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform ${
-                        backgroundPushEnabled ? 'translate-x-6' : 'translate-x-1'
-                      }`}
-                    />
-                  </button>
-                </div>
               </div>
             )}
           </div>

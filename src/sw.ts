@@ -527,16 +527,21 @@ self.addEventListener('fetch', (event) => {
 // Server-driven Web Push (VAPID): wakes the Service Worker even when all tabs/Chrome are closed
 self.addEventListener('push', (event) => {
   const handlePush = async () => {
-    let payload: SWPushPayload = {};
+    let payload: SWPushPayload & { tag?: string } = {
+      title: 'DayGrid Reminder',
+      body: 'You have a pending task!',
+      url: '/',
+    };
     if (event.data) {
       try {
-        payload = event.data.json() as SWPushPayload;
+        payload = { ...payload, ...(event.data.json() as SWPushPayload & { tag?: string }) };
       } catch {
         const rawText = event.data.text();
         payload = {
+          ...payload,
           type: 'DEVTOOLS_PUSH',
           title: 'DayGrid Reminder',
-          body: rawText || 'You have an upcoming scheduled task.',
+          body: rawText || 'You have a pending task!',
         };
       }
     }
@@ -560,37 +565,44 @@ self.addEventListener('push', (event) => {
       }
     }
 
-    const title = payload.title || 'DayGrid Task Reminder';
-    const body = payload.body || 'Open DayGrid to view your scheduled task.';
-    const safeUrl = buildSafeTaskUrl(payload.dateKey, payload.rowId);
+    const title = payload.title || 'DayGrid Reminder';
+    const body = payload.body || 'You have a pending task!';
+    const safeUrl =
+      typeof payload.url === 'string' && payload.url.startsWith('/')
+        ? payload.url
+        : buildSafeTaskUrl(payload.dateKey, payload.rowId);
     const hasTaskTarget = Boolean(payload.dateKey && payload.rowId);
     const isCelebration = payload.type === 'COMPLETION_CELEBRATION';
 
     const options: NotificationOptions & {
       vibrate?: number[];
       renotify?: boolean;
+      silent?: boolean;
       actions?: Array<{ action: string; title: string }>;
     } = {
       body,
-      icon: '/pwa-192x192.png',
-      badge: '/pwa-192x192.png',
-      tag: isCelebration
-        ? `daysheet-celebration:${payload.dateKey || 'today'}`
-        : payload.alertKey
-          ? `daysheet-alarm:${payload.alertKey}`
-          : `daysheet-push:${Date.now()}`,
+      icon: '/icon-192.png',
+      badge: '/icon-192.png',
+      tag:
+        payload.tag ||
+        (isCelebration
+          ? `daysheet-celebration:${payload.dateKey || 'today'}`
+          : payload.alertKey
+            ? `daysheet-alarm:${payload.alertKey}`
+            : 'daygrid-reminder'),
       requireInteraction: !isCelebration,
       renotify: true,
-      vibrate: isCelebration ? [200, 100, 200, 100, 400] : [600, 150, 600, 150, 800],
+      silent: false,
+      vibrate: isCelebration ? [200, 100, 200, 100, 400] : [300, 100, 300, 100, 300],
       data: {
-        url: safeUrl,
+        url: safeUrl || '/',
         dateKey: payload.dateKey,
         rowId: payload.rowId,
         alertKey: payload.alertKey,
       },
       actions: hasTaskTarget
         ? [
-            { action: 'open', title: 'Open Task' },
+            { action: 'open', title: 'Open DayGrid' },
             { action: 'mark-done', title: 'Mark Done' },
           ]
         : [{ action: 'open', title: 'Open DayGrid' }],
@@ -657,7 +669,10 @@ self.addEventListener('notificationclick', (event) => {
     return;
   }
 
-  const targetUrl = buildSafeTaskUrl(payload.dateKey, payload.rowId);
+  const targetUrl =
+    typeof payload.url === 'string' && payload.url.startsWith('/')
+      ? payload.url
+      : buildSafeTaskUrl(payload.dateKey, payload.rowId);
 
   event.waitUntil(
     self.clients
@@ -676,7 +691,7 @@ self.addEventListener('notificationclick', (event) => {
             return client;
           }
         }
-        return self.clients.openWindow(targetUrl);
+        return self.clients.openWindow(targetUrl || '/');
       })
   );
 });

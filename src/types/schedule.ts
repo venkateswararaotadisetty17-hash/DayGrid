@@ -20,7 +20,7 @@ export type EditableColumnKey =
 
 export type StatusFilter = 'all' | 'pending' | 'completed';
 
-export type LeadMinutesOption = 1 | 5 | 10;
+export type LeadMinutesOption = 1 | 2 | 5 | 10;
 
 export type BuiltinRingtoneKey = 'digital' | 'chime' | 'zen' | 'pulse' | 'radar';
 
@@ -118,7 +118,7 @@ export const CATEGORIES: readonly CategoryOption[] = [
   'Routine',
 ] as const;
 
-export const LEAD_TIME_OPTIONS: readonly LeadMinutesOption[] = [1, 5, 10] as const;
+export const LEAD_TIME_OPTIONS: readonly LeadMinutesOption[] = [1, 2, 5, 10] as const;
 
 export const BUILTIN_RINGTONES: readonly BuiltinRingtoneMeta[] = [
   {

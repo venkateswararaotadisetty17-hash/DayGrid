@@ -43,14 +43,12 @@ import {
 } from './utils/idbSync';
 import {
   buildUpcomingPushAlarms,
+  ensurePushSubscription,
   isWebPushSupported,
   loadWebPushSession,
-  sendBackgroundPushTest,
   sendCelebrationPush,
-  subscribeToBackgroundPush,
-  syncAlarmsToPushServer,
-  unsubscribeFromBackgroundPush,
-} from './utils/webPushClient';
+  syncTasksToPushServer,
+} from './lib/pushNotifications';
 import {
   cloneRowsUnchecked,
   computeCurrentStreak,
@@ -152,11 +150,9 @@ export default function App() {
   const [activeAlarm, setActiveAlarm] = useState<ActiveAlarmAlert | null>(null);
   const [snoozedAlarms, setSnoozedAlarms] = useState<SnoozedAlarm[]>([]);
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
-  const [backgroundPushSupported] = useState<boolean>(() => isWebPushSupported());
   const [backgroundPushEnabled, setBackgroundPushEnabled] = useState<boolean>(() =>
     Boolean(loadWebPushSession())
   );
-  const [backgroundPushBusy, setBackgroundPushBusy] = useState(false);
   const [highlightedRowId, setHighlightedRowId] = useState<string | null>(null);
   const highlightTimerRef = useRef<number | null>(null);
   const [missedWhileOff, setMissedWhileOff] = useState<
@@ -410,16 +406,49 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Sync upcoming alarms to the Web Push server whenever schedules or alarm settings change
+  // Automatically subscribe & register timezone whenever browser notifications are granted
+  useEffect(() => {
+    if (!isWebPushSupported()) return;
+    if (notificationPermission !== 'granted') return;
+
+    let cancelled = false;
+    void ensurePushSubscription(false)
+      .then(() => {
+        if (!cancelled) {
+          setBackgroundPushEnabled(true);
+        }
+      })
+      .catch(() => {
+        // Non-fatal if browser blocks push manager or offline
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [notificationPermission, alarmEnabled]);
+
+  // Debounce (500ms) & sync tasks, reminder interval, and upcoming alarms to /api/push/sync-tasks
   useEffect(() => {
     if (!backgroundPushEnabled) return;
-    const alarms = buildUpcomingPushAlarms(
-      (dKey) => (dKey === dateKey ? rows : loadDaySchedule(dKey)),
-      leadMinutes,
-      alarmEnabled,
-      endTimeAlarmEnabled
-    );
-    void syncAlarmsToPushServer(alarms);
+
+    const timer = window.setTimeout(() => {
+      const alarms = buildUpcomingPushAlarms(
+        (dKey) => (dKey === dateKey ? rows : loadDaySchedule(dKey)),
+        leadMinutes,
+        alarmEnabled,
+        endTimeAlarmEnabled
+      );
+      void syncTasksToPushServer({
+        tasks: rows,
+        reminderMode: `${leadMinutes}m`,
+        date: dateKey,
+        alarmEnabled,
+        endTimeAlarmEnabled,
+        alarms,
+      });
+    }, 500);
+
+    return () => window.clearTimeout(timer);
   }, [
     backgroundPushEnabled,
     alarmEnabled,
@@ -897,6 +926,27 @@ export default function App() {
           tone: 'success',
         });
         void syncServiceWorkerSchedules(leadMinutes, true);
+        if (isWebPushSupported()) {
+          void ensurePushSubscription(false)
+            .then(() => {
+              setBackgroundPushEnabled(true);
+              const alarms = buildUpcomingPushAlarms(
+                (dKey) => (dKey === dateKey ? rows : loadDaySchedule(dKey)),
+                leadMinutes,
+                true,
+                endTimeAlarmEnabled
+              );
+              return syncTasksToPushServer({
+                tasks: rows,
+                reminderMode: `${leadMinutes}m`,
+                date: dateKey,
+                alarmEnabled: true,
+                endTimeAlarmEnabled,
+                alarms,
+              });
+            })
+            .catch(() => undefined);
+        }
       } else {
         showToast('Browser notifications declined — in-app alarms remain active.', {
           tone: 'neutral',
@@ -905,74 +955,13 @@ export default function App() {
     } catch {
       // Ignore permission prompt error
     }
-  }, [leadMinutes, showToast]);
-
-  const handleToggleBackgroundPush = useCallback(async () => {
-    if (backgroundPushBusy) return;
-    setBackgroundPushBusy(true);
-    try {
-      if (backgroundPushEnabled) {
-        await unsubscribeFromBackgroundPush();
-        setBackgroundPushEnabled(false);
-        showToast('Background Web Push disabled for this device.', { tone: 'neutral' });
-      } else {
-        await subscribeToBackgroundPush();
-        setNotificationPermission(getInitialNotificationPermission());
-        setBackgroundPushEnabled(true);
-        setAlarmEnabled(true);
-        const alarms = buildUpcomingPushAlarms(
-          (dKey) => (dKey === dateKey ? rows : loadDaySchedule(dKey)),
-          leadMinutes,
-          true,
-          endTimeAlarmEnabled
-        );
-        const res = await syncAlarmsToPushServer(alarms);
-        showToast(
-          `Background Push enabled (${res?.synced ?? alarms.length} upcoming alerts synced).`,
-          { tone: 'success' }
-        );
-      }
-    } catch (err) {
-      const msg =
-        err instanceof Error ? err.message : 'Could not update Background Push setting.';
-      showToast(msg, { tone: 'error' });
-    } finally {
-      setBackgroundPushBusy(false);
-    }
-  }, [
-    backgroundPushBusy,
-    backgroundPushEnabled,
-    dateKey,
-    endTimeAlarmEnabled,
-    leadMinutes,
-    rows,
-    showToast,
-  ]);
-
-  const handleTestBackgroundPush = useCallback(async () => {
-    if (backgroundPushBusy) return;
-    setBackgroundPushBusy(true);
-    try {
-      const firstPending = rows.find((r) => !r.done);
-      await sendBackgroundPushTest(leadMinutes, dateKey, firstPending?.id);
-      showToast('Background push sent — check your system notification shade.', {
-        tone: 'success',
-      });
-    } catch (err) {
-      const msg =
-        err instanceof Error ? err.message : 'Could not deliver background push test.';
-      showToast(msg, { tone: 'error' });
-    } finally {
-      setBackgroundPushBusy(false);
-    }
-  }, [backgroundPushBusy, dateKey, leadMinutes, rows, showToast]);
+  }, [dateKey, endTimeAlarmEnabled, leadMinutes, rows, showToast]);
 
   const handleTestAlarm = useCallback(() => {
     void unlockAlarmAudio().then((ok) => {
       if (ok) setAudioUnlocked(true);
     });
-    const exampleTrigger =
-      leadMinutes === 5 ? '6:55 AM' : leadMinutes === 1 ? '6:59 AM' : '6:50 AM';
+    const exampleTrigger = formatAlarmLeadPreview('07:00', leadMinutes);
     const testAlert: ActiveAlarmAlert = {
       alertKey: `test:${Date.now()}`,
       dateKey,
@@ -1644,11 +1633,6 @@ export default function App() {
         onRenameCustomRingtone={handleRenameCustomRingtone}
         onDeleteCustomRingtone={handleDeleteCustomRingtone}
         onTestAlarm={handleTestAlarm}
-        backgroundPushSupported={backgroundPushSupported}
-        backgroundPushEnabled={backgroundPushEnabled}
-        backgroundPushBusy={backgroundPushBusy}
-        onToggleBackgroundPush={() => void handleToggleBackgroundPush()}
-        onTestBackgroundPush={() => void handleTestBackgroundPush()}
       />
 
       {/* Interactive Monthly Calendar Overview Modal */}
