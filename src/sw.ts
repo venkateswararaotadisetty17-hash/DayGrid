@@ -524,7 +524,7 @@ self.addEventListener('push', (event) => {
   let payload: SWPushPayload & { tag?: string } = {
     title: '⏰ DayGrid Alarm',
     body: 'Your scheduled task is starting now!',
-    url: '/?alarm=1',
+    url: '/?ring=1',
   };
   if (event.data) {
     try {
@@ -571,7 +571,7 @@ self.addEventListener('push', (event) => {
     silent: false,
     vibrate: isCelebration
       ? [200, 100, 200, 100, 400]
-      : [500, 250, 500, 250, 500, 250, 500],
+      : [500, 250, 500, 250, 500],
     data: {
       url: safeUrl || '/?ring=1',
       title: alarmTitle,

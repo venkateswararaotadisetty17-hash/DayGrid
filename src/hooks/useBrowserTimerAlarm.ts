@@ -7,7 +7,7 @@ import {
 } from '../types/schedule';
 import { BrowserAlarmEngine } from '../lib/alarmAudio';
 import { startRingtonePlayback } from '../utils/alarmAudio';
-import { hasAlertBeenNotifiedInIDB, markAlertNotifiedInIDB } from '../utils/idbSync';
+import { markAlertNotifiedInIDB } from '../utils/idbSync';
 import {
   formatTime12h,
   getTaskTriggerTimestamp,
@@ -48,6 +48,13 @@ function saveFiredAlarmsSet(set: Set<string>): void {
       // Ignore storage restriction
     }
   }
+}
+
+export function markBrowserAlarmFired(alertKey?: string): void {
+  if (!alertKey) return;
+  const current = loadFiredAlarmsSet();
+  current.add(alertKey);
+  saveFiredAlarmsSet(current);
 }
 
 export interface BrowserTimerNotificationPayload {
@@ -371,32 +378,28 @@ export function useBrowserTimerAlarm({
               now - triggerMs < 60_000
             ) {
               const alertKey = `${dKey}:${row.id}:${row.startTime}:${leadMinutes}`;
-              if (!firedRef.current.has(alertKey)) {
-                const alreadyInIDB = await hasAlertBeenNotifiedInIDB(alertKey);
-                if (alreadyInIDB) {
-                  firedRef.current.add(alertKey);
-                  saveFiredAlarmsSet(firedRef.current);
-                } else {
-                  firedRef.current.add(alertKey);
-                  saveFiredAlarmsSet(firedRef.current);
-                  void markAlertNotifiedInIDB(alertKey);
+              // Re-sync with localStorage in case SW push already triggered PLAY_LOUD_ALARM
+              const latestFired = loadFiredAlarmsSet();
+              if (!firedRef.current.has(alertKey) && !latestFired.has(alertKey)) {
+                firedRef.current.add(alertKey);
+                saveFiredAlarmsSet(firedRef.current);
+                void markAlertNotifiedInIDB(alertKey);
 
-                  triggerSimultaneousBrowserAlarm(
-                    {
-                      alertKey,
-                      dateKey: dKey,
-                      rowId: row.id,
-                      task: row.task || 'Scheduled Task',
-                      startTime: row.startTime,
-                      timeLabel: formatTime12h(row.startTime),
-                      reason: row.reason,
-                      leadMinutes,
-                      ringtoneName: activeRingtoneName,
-                      alarmType: 'start',
-                    },
-                    row.category
-                  );
-                }
+                triggerSimultaneousBrowserAlarm(
+                  {
+                    alertKey,
+                    dateKey: dKey,
+                    rowId: row.id,
+                    task: row.task || 'Scheduled Task',
+                    startTime: row.startTime,
+                    timeLabel: formatTime12h(row.startTime),
+                    reason: row.reason,
+                    leadMinutes,
+                    ringtoneName: activeRingtoneName,
+                    alarmType: 'start',
+                  },
+                  row.category
+                );
               }
             }
           }
@@ -410,32 +413,27 @@ export function useBrowserTimerAlarm({
               now - endTriggerMs < 60_000
             ) {
               const alertKey = `${dKey}:${row.id}:end:${row.endTime}`;
-              if (!firedRef.current.has(alertKey)) {
-                const alreadyInIDB = await hasAlertBeenNotifiedInIDB(alertKey);
-                if (alreadyInIDB) {
-                  firedRef.current.add(alertKey);
-                  saveFiredAlarmsSet(firedRef.current);
-                } else {
-                  firedRef.current.add(alertKey);
-                  saveFiredAlarmsSet(firedRef.current);
-                  void markAlertNotifiedInIDB(alertKey);
+              const latestFired = loadFiredAlarmsSet();
+              if (!firedRef.current.has(alertKey) && !latestFired.has(alertKey)) {
+                firedRef.current.add(alertKey);
+                saveFiredAlarmsSet(firedRef.current);
+                void markAlertNotifiedInIDB(alertKey);
 
-                  triggerSimultaneousBrowserAlarm(
-                    {
-                      alertKey,
-                      dateKey: dKey,
-                      rowId: row.id,
-                      task: row.task || 'Scheduled Task',
-                      startTime: row.endTime,
-                      timeLabel: formatTime12h(row.endTime),
-                      reason: row.reason,
-                      leadMinutes: 0,
-                      ringtoneName: activeRingtoneName,
-                      alarmType: 'end',
-                    },
-                    row.category
-                  );
-                }
+                triggerSimultaneousBrowserAlarm(
+                  {
+                    alertKey,
+                    dateKey: dKey,
+                    rowId: row.id,
+                    task: row.task || 'Scheduled Task',
+                    startTime: row.endTime,
+                    timeLabel: formatTime12h(row.endTime),
+                    reason: row.reason,
+                    leadMinutes: 0,
+                    ringtoneName: activeRingtoneName,
+                    alarmType: 'end',
+                  },
+                  row.category
+                );
               }
             }
           }

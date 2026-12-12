@@ -599,28 +599,49 @@ async function sendWebPush(
   deviceId: string,
   record: DevicePushRecord,
   payload: Record<string, unknown>
-): Promise<{ ok: boolean; expired?: boolean; errorMessage?: string }> {
+): Promise<{ ok: boolean; expired?: boolean; statusCode?: number; errorMessage?: string }> {
+  const titleLabel =
+    typeof payload.title === 'string' ? payload.title : 'DayGrid Notification';
+  let endpointHost = 'push-service';
   try {
-    await webpush.sendNotification(
+    endpointHost = new URL(record.subscription.endpoint).hostname;
+  } catch {
+    // Ignore URL parse error
+  }
+
+  try {
+    const response = await webpush.sendNotification(
       record.subscription,
       JSON.stringify(payload),
       HIGH_PRIORITY_PUSH_OPTIONS
     );
-    return { ok: true };
+    const statusCode = response?.statusCode || 201;
+    console.log(
+      `[DayGrid Push] OK (${statusCode}) sent "${titleLabel}" -> device ${deviceId.slice(0, 8)} (${endpointHost})`
+    );
+    return { ok: true, statusCode };
   } catch (err: unknown) {
     const statusCode =
       typeof err === 'object' && err !== null && 'statusCode' in err
         ? Number((err as { statusCode?: unknown }).statusCode)
         : 0;
+    const responseBody =
+      typeof err === 'object' && err !== null && 'body' in err
+        ? String((err as { body?: unknown }).body || '').slice(0, 200)
+        : '';
     const errorMessage = err instanceof Error ? err.message : String(err);
     if (statusCode === 404 || statusCode === 410) {
       devices.delete(deviceId);
       savePushStoreToDisk();
-      console.log(`[DayGrid Push] Purged expired subscription (${statusCode}) for device ${deviceId.slice(0, 8)}`);
-      return { ok: false, expired: true, errorMessage };
+      console.warn(
+        `[DayGrid Push] Purged expired subscription (HTTP ${statusCode}) for device ${deviceId.slice(0, 8)} (${endpointHost})`
+      );
+      return { ok: false, expired: true, statusCode, errorMessage };
     }
-    console.error(`[DayGrid Push] Push delivery failed (status ${statusCode || 'network'}):`, errorMessage);
-    return { ok: false, errorMessage };
+    console.error(
+      `[DayGrid Push] Delivery FAILED (HTTP ${statusCode || 'network'}) for "${titleLabel}" -> device ${deviceId.slice(0, 8)} (${endpointHost}): ${errorMessage}${responseBody ? ` | body: ${responseBody}` : ''}`
+    );
+    return { ok: false, statusCode, errorMessage };
   }
 }
 
@@ -760,6 +781,10 @@ async function runPushDispatchCycle(): Promise<void> {
         sentAt: now,
       };
 
+      console.log(
+        `[DayGrid Push] Firing scheduled alarm "${alarmTitle}" (${alarmTimeLabel}) -> device ${deviceId.slice(0, 8)}`
+      );
+
       tasks.push(
         sendWebPush(deviceId, record, pushPayload)
           .then((result) => {
@@ -814,14 +839,18 @@ async function startServer(): Promise<void> {
     });
   });
 
-  app.get('/api/push/vapid-public-key', (_req: Request, res: Response) => {
+  const handleGetVapidPublicKey = (_req: Request, res: Response) => {
     res.json({
+      ok: true,
       publicKey: vapid.publicKey || '',
       vapidConfigured: vapid.configured && Boolean(vapid.publicKey),
       source: vapid.source,
       ephemeral: vapid.ephemeral,
     });
-  });
+  };
+
+  app.get('/api/vapid-public-key', handleGetVapidPublicKey);
+  app.get('/api/push/vapid-public-key', handleGetVapidPublicKey);
 
   const handleSubscribe = (req: Request, res: Response) => {
     const body = req.body as
@@ -857,7 +886,11 @@ async function startServer(): Promise<void> {
       existingEntry.timezoneOffsetMinutes = timezoneOffsetMinutes;
       existingEntry.updatedAt = Date.now();
       savePushStoreToDisk();
-      res.json({
+      console.log(
+        `[DayGrid Push] Refreshed subscription for device ${existingEntry.deviceId.slice(0, 8)} (tz: ${timezone}, total: ${devices.size})`
+      );
+      res.status(200).json({
+        ok: true,
         deviceId: existingEntry.deviceId,
         vapidPublicKey: vapid.publicKey,
         timezone: existingEntry.timezone,
@@ -891,8 +924,12 @@ async function startServer(): Promise<void> {
       updatedAt: Date.now(),
     });
     savePushStoreToDisk();
+    console.log(
+      `[DayGrid Push] Subscribed new device ${deviceId.slice(0, 8)} (tz: ${timezone}, total: ${devices.size})`
+    );
 
-    res.status(201).json({
+    res.status(200).json({
+      ok: true,
       deviceId,
       authToken,
       vapidPublicKey: vapid.publicKey,
@@ -975,6 +1012,9 @@ async function startServer(): Promise<void> {
     record.alarms = mergedAlarms;
     record.updatedAt = Date.now();
     savePushStoreToDisk();
+    console.log(
+      `[DayGrid Push] Synced ${mergedAlarms.length} upcoming alarm(s) for device ${record.deviceId.slice(0, 8)} (tz: ${record.timezone}, mode: ${reminderMode})`
+    );
 
     res.json({
       synced: mergedAlarms.length,
@@ -1083,13 +1123,15 @@ async function startServer(): Promise<void> {
     res.json({ delivered: true });
   });
 
-  // Closed-app & Lock-Screen 10-second delayed test alarm endpoint
-  app.post('/api/push/test-closed', (req: Request, res: Response) => {
+  // Closed-app & Lock-Screen test alarm endpoint (mounted on BOTH /api/test-push and /api/push/test-closed)
+  const handleClosedAppTestPush = async (req: Request, res: Response) => {
     const body = req.body as
       | {
           deviceId?: unknown;
           endpoint?: unknown;
           delaySeconds?: unknown;
+          title?: unknown;
+          body?: unknown;
         }
       | undefined;
 
@@ -1101,40 +1143,87 @@ async function startServer(): Promise<void> {
 
     const rawSeconds = body?.delaySeconds === undefined ? 10 : Number(body.delaySeconds);
     const delaySeconds = Number.isFinite(rawSeconds)
-      ? Math.max(1, Math.min(30, Math.round(rawSeconds)))
+      ? Math.max(0, Math.min(30, Math.round(rawSeconds)))
       : 10;
     const delayMs = delaySeconds * 1000;
-    const targetDeviceId = record.deviceId;
+    const customTitle = clampString(body?.title, 140);
+    const customBody = clampString(body?.body, 300);
+
+    const dispatchToStoredSubscriptions = async () => {
+      const targets = Array.from(devices.entries());
+      if (targets.length === 0) {
+        console.warn('[DayGrid Push] Test push skipped — 0 stored push subscriptions.');
+        return { attempted: 0, delivered: 0 };
+      }
+
+      console.log(
+        `[DayGrid Push] Dispatching test push to ${targets.length} stored subscription(s)...`
+      );
+      let delivered = 0;
+
+      await Promise.allSettled(
+        targets.map(async ([targetId, targetRec]) => {
+          const fireTimeLabel = new Date().toLocaleTimeString('en-US', {
+            hour: 'numeric',
+            minute: '2-digit',
+            timeZone: targetRec.timezone || 'UTC',
+          });
+          const testTitle = customTitle || 'Closed-App Alarm Test';
+          const result = await sendWebPush(targetId, targetRec, {
+            type: 'TEST_PUSH',
+            alertKey: `test-closed:${Date.now()}`,
+            tag: 'daygrid-alarm',
+            task: testTitle,
+            timeLabel: fireTimeLabel,
+            title: customTitle || `⏰ DayGrid Alarm: ${testTitle}`,
+            body:
+              customBody ||
+              `Scheduled for ${fireTimeLabel} — Tap to Open & Ring Alarm`,
+            url: `/?ring=1&alarm=1&title=${encodeURIComponent(testTitle)}&time=${encodeURIComponent(fireTimeLabel)}`,
+            sentAt: Date.now(),
+          });
+          if (result.ok) delivered += 1;
+        })
+      );
+
+      console.log(
+        `[DayGrid Push] Test push complete: ${delivered}/${targets.length} delivered.`
+      );
+      return { attempted: targets.length, delivered };
+    };
+
+    if (delayMs === 0) {
+      const summary = await dispatchToStoredSubscriptions();
+      res.status(200).json({
+        ok: summary.delivered > 0,
+        scheduled: false,
+        delaySeconds: 0,
+        delayMs: 0,
+        ...summary,
+      });
+      return;
+    }
+
+    console.log(
+      `[DayGrid Push] Scheduled closed-app test push in ${delaySeconds}s for ${devices.size} stored subscription(s) (triggered by device ${record.deviceId.slice(0, 8)})`
+    );
 
     const timer = setTimeout(() => {
-      const currentRecord = devices.get(targetDeviceId);
-      if (!currentRecord) return;
-      const fireTimeLabel = new Date().toLocaleTimeString('en-US', {
-        hour: 'numeric',
-        minute: '2-digit',
-        timeZone: currentRecord.timezone || 'UTC',
-      });
-      const testTitle = 'Closed-App Alarm Test';
-      void sendWebPush(targetDeviceId, currentRecord, {
-        type: 'TEST_PUSH',
-        alertKey: `test-closed:${Date.now()}`,
-        tag: 'daygrid-alarm',
-        task: testTitle,
-        timeLabel: fireTimeLabel,
-        title: `⏰ DayGrid Alarm: ${testTitle}`,
-        body: `Scheduled for ${fireTimeLabel} — Tap to Open & Ring Alarm`,
-        url: `/?ring=1&alarm=1&title=${encodeURIComponent(testTitle)}&time=${encodeURIComponent(fireTimeLabel)}`,
-        sentAt: Date.now(),
-      });
+      void dispatchToStoredSubscriptions();
     }, delayMs);
     timer.unref();
 
-    res.json({
+    res.status(200).json({
+      ok: true,
       scheduled: true,
       delaySeconds,
       delayMs,
+      subscriptionsCount: devices.size,
     });
-  });
+  };
+
+  app.post('/api/test-push', handleClosedAppTestPush);
+  app.post('/api/push/test-closed', handleClosedAppTestPush);
 
   app.post('/api/push/celebrate', async (req: Request, res: Response) => {
     const body = req.body as

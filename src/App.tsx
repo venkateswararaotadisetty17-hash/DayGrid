@@ -51,6 +51,7 @@ import {
 } from './lib/alarmAudio';
 import {
   fireBrowserAlarmNotification,
+  markBrowserAlarmFired,
   useBrowserTimerAlarm,
 } from './hooks/useBrowserTimerAlarm';
 import {
@@ -607,11 +608,16 @@ export default function App() {
             ? loadDaySchedule(resolvedDate).find((r) => r.id === data.rowId)
             : undefined;
 
+        if (data.alertKey) {
+          markBrowserAlarmFired(data.alertKey);
+        }
         if (data.dateKey && data.rowId) {
           focusAndHighlightTask(data.dateKey, data.rowId);
         }
 
         setIsAlarmSettingsOpen(false);
+        setIsSettingsOpen(false);
+        setIsPermissionsSetupOpen(false);
         setActiveAlarm({
           alertKey: data.alertKey || `sw-push:${Date.now()}`,
           dateKey: resolvedDate,
@@ -1134,8 +1140,8 @@ export default function App() {
   }, [dateKey, endTimeAlarmEnabled, leadMinutes, rows, showToast]);
 
   const handleTestAlarm = useCallback(() => {
-    void unlockAlarmAudio().then((ok) => {
-      if (ok) setAudioUnlocked(true);
+    void Promise.all([unlockAudio(), unlockAlarmAudio()]).then(([a, b]) => {
+      if (a || b) setAudioUnlocked(true);
     });
     const exampleTrigger = formatAlarmLeadPreview('07:00', leadMinutes);
     const testAlert: ActiveAlarmAlert = {
@@ -1150,7 +1156,7 @@ export default function App() {
       isTest: true,
     };
     setActiveAlarm(testAlert);
-    void startRingtonePlayback({
+    void BrowserAlarmEngine.startAlarm('DayGrid Alarm Preview', exampleTrigger, {
       ringtoneId: activeRingtoneId,
       volume: alarmVolume,
       loop: alarmLoop,

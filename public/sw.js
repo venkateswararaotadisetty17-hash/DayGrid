@@ -1,7 +1,7 @@
 /* DayGrid Service Worker — Auto-Updating App Shell + Web Push (VAPID) */
 const CACHE_NAME =
   'daygrid-shell-' +
-  (self.__WB_MANIFEST_VERSION || '2026-12-11-r7');
+  (self.__WB_MANIFEST_VERSION || '2026-12-11-r8');
 const IDB_NAME = 'DaySheetOfflineDB';
 const IDB_VERSION = 2;
 const STORE_SCHEDULES = 'schedules';
@@ -429,7 +429,7 @@ self.addEventListener('push', (event) => {
   let payload = {
     title: '⏰ DayGrid Alarm',
     body: 'Your scheduled task is starting now!',
-    url: '/?alarm=1',
+    url: '/?ring=1',
   };
   try {
     if (event.data) {
@@ -465,7 +465,7 @@ self.addEventListener('push', (event) => {
     silent: false,
     vibrate: isCelebration
       ? [200, 100, 200, 100, 400]
-      : [500, 250, 500, 250, 500, 250, 500],
+      : [500, 250, 500, 250, 500],
     data: {
       url: safeUrl || '/?ring=1',
       title: alarmTitle,

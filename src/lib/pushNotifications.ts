@@ -155,15 +155,28 @@ function getClientTimezone(): { timezone: string; timezoneOffsetMinutes: number 
 }
 
 async function fetchServerVapidKey(): Promise<string> {
-  const res = await fetch('/api/push/vapid-public-key', { cache: 'no-store' });
-  if (!res.ok) {
-    throw new Error('Background push server is currently unavailable.');
+  const endpoints = ['/api/vapid-public-key', '/api/push/vapid-public-key'];
+  for (const endpoint of endpoints) {
+    try {
+      const res = await fetch(endpoint, { cache: 'no-store' });
+      if (!res.ok) continue;
+      const data = (await res.json()) as { publicKey?: string };
+      if (data.publicKey && data.publicKey.trim().length > 20) {
+        return data.publicKey.trim();
+      }
+    } catch {
+      // Try next fallback
+    }
   }
-  const data = (await res.json()) as { publicKey?: string };
-  if (!data.publicKey) {
-    throw new Error('Server did not return a VAPID public key.');
+
+  const envKey = (
+    import.meta.env as Record<string, string | undefined>
+  ).VITE_VAPID_PUBLIC_KEY?.trim();
+  if (envKey && envKey.length > 20) {
+    return envKey;
   }
-  return data.publicKey;
+
+  throw new Error('Could not load VAPID public key from server.');
 }
 
 async function registerSubscriptionWithServer(
@@ -189,7 +202,7 @@ async function registerSubscriptionWithServer(
     }),
   });
 
-  if (!res.ok) {
+  if (res.status !== 200 && res.status !== 201) {
     const errBody = (await res.json().catch(() => ({}))) as { error?: string };
     throw new Error(errBody.error || 'Could not register device for background push.');
   }
@@ -686,7 +699,21 @@ export async function checkBackgroundPushStatus(): Promise<BackgroundPushStatus>
     const subscription = registration
       ? await registration.pushManager.getSubscription()
       : null;
-    const session = loadWebPushSession();
+    let session = loadWebPushSession();
+
+    // Auto-heal if the backend restarted (e.g. Render spin-down) and cleared stored subscriptions
+    if (
+      subscription &&
+      !hasUserOptedOutOfPush() &&
+      (!session || healthData.subscriptionsCount === 0)
+    ) {
+      try {
+        session = await registerSubscriptionWithServer(subscription, session?.authToken);
+        healthData.subscriptionsCount = Math.max(1, healthData.subscriptionsCount ?? 0);
+      } catch {
+        session = null;
+      }
+    }
 
     if (!subscription || !session) {
       return {
@@ -718,7 +745,7 @@ export async function checkBackgroundPushStatus(): Promise<BackgroundPushStatus>
 }
 
 /**
- * Triggers POST /api/push/test-closed with a server-side 10-second setTimeout
+ * Triggers POST /api/test-push with a server-side 10-second setTimeout
  * so the user can close DayGrid & lock their phone screen to verify closed-app delivery.
  */
 export async function sendClosedAppTestAlarm(
@@ -730,7 +757,7 @@ export async function sendClosedAppTestAlarm(
   }
 
   const postClosedTest = (activeSession: WebPushSession) =>
-    fetch('/api/push/test-closed', {
+    fetch('/api/test-push', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
