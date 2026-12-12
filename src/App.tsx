@@ -34,6 +34,7 @@ import {
   ToastNoticeState,
 } from './types/schedule';
 import { playCelebrationChime } from './utils/celebrationSound';
+import { openNativeMobileAlarm } from './utils/nativeMobileAlarm';
 import {
   cloneRowsUnchecked,
   computeCurrentStreak,
@@ -498,6 +499,20 @@ export default function App() {
       });
     },
     [commitRows, dateKey]
+  );
+
+  const handleSyncNativeAlarm = useCallback(
+    (row: ScheduleRow) => {
+      const result = openNativeMobileAlarm({ ...row, dateKey });
+      if (result === 'android') {
+        showToast('Opening Phone Clock — tap ✓ to save', { tone: 'success' });
+      } else if (result === 'ics') {
+        showToast('Calendar alarm downloaded', { tone: 'success' });
+      } else {
+        showToast('Set a start time first to sync to Phone Clock.', { tone: 'error' });
+      }
+    },
+    [dateKey, showToast]
   );
 
   const handleCopyYesterday = useCallback(() => {
@@ -981,6 +996,7 @@ export default function App() {
         onAddRow={handleAddRow}
         onDeleteRow={handleDeleteRow}
         onMoveRow={handleMoveRow}
+        onSyncNativeAlarm={handleSyncNativeAlarm}
         onCopyYesterday={handleCopyYesterday}
         onClearFilters={handleClearFilters}
       />

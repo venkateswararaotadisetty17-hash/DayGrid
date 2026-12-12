@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  AlarmClock,
   ArrowDown,
   ArrowUp,
   ChevronDown,
@@ -41,6 +42,7 @@ interface ScheduleGridProps {
   onAddRow: (focusCol?: EditableColumnKey) => void;
   onDeleteRow: (rowId: string) => void;
   onMoveRow: (fromIndex: number, toIndex: number) => void;
+  onSyncNativeAlarm: (row: ScheduleRow) => void;
   onCopyYesterday: () => void;
   onClearFilters: () => void;
 }
@@ -66,6 +68,7 @@ export function ScheduleGrid({
   onAddRow,
   onDeleteRow,
   onMoveRow,
+  onSyncNativeAlarm,
   onCopyYesterday,
   onClearFilters,
 }: ScheduleGridProps) {
@@ -361,70 +364,89 @@ export function ScheduleGrid({
                     </div>
                   </div>
 
-                  {/* Middle Row: Start Time + End Time Touch Buttons (12h Clock Picker) */}
-                  <div className="grid grid-cols-2 gap-2 pl-9">
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setTimePickerTarget({ rowId: row.id, field: 'startTime' })
-                      }
-                      aria-label={`Start time for row ${rowIndex + 1}: ${
-                        row.startTime ? formatTime12h(row.startTime) : 'not set'
-                      }`}
-                      className="min-h-[44px] px-2.5 py-1.5 rounded-xl border border-slate-200/90 dark:border-slate-800 bg-slate-50/75 dark:bg-[#0D131F] active:bg-blue-50/70 dark:active:bg-blue-950/40 flex flex-col justify-center text-left transition-colors cursor-pointer"
-                    >
-                      <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">
-                        Start
-                      </span>
-                      <span className="flex items-center gap-1.5 mt-0.5">
-                        <Clock className="w-3.5 h-3.5 text-[#2563EB] dark:text-blue-400 shrink-0" />
-                        <span
-                          className={`font-mono-tabular text-[13px] font-semibold whitespace-nowrap ${
-                            !row.startTime
-                              ? 'text-slate-400 dark:text-slate-500'
-                              : row.done
-                                ? 'line-through text-slate-400 dark:text-slate-500'
-                                : 'text-slate-800 dark:text-slate-100'
-                          }`}
-                        >
-                          {row.startTime ? formatTime12h(row.startTime) : 'Set time'}
+                  {/* Middle Row: Start Time + End Time Touch Buttons + Sync to Phone Clock */}
+                  <div className="flex items-stretch gap-2 pl-9">
+                    <div className="grid grid-cols-2 gap-2 flex-1 min-w-0">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setTimePickerTarget({ rowId: row.id, field: 'startTime' })
+                        }
+                        aria-label={`Start time for row ${rowIndex + 1}: ${
+                          row.startTime ? formatTime12h(row.startTime) : 'not set'
+                        }`}
+                        className="min-h-[44px] px-2.5 py-1.5 rounded-xl border border-slate-200/90 dark:border-slate-800 bg-slate-50/75 dark:bg-[#0D131F] active:bg-blue-50/70 dark:active:bg-blue-950/40 flex flex-col justify-center text-left transition-colors cursor-pointer"
+                      >
+                        <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">
+                          Start
                         </span>
-                      </span>
-                      {alarmEnabled && !row.done && alarmPreview && (
-                        <span className="font-mono-tabular text-[10px] text-emerald-700 dark:text-emerald-400 truncate mt-0.5">
-                          alarm {alarmPreview}
+                        <span className="flex items-center gap-1.5 mt-0.5">
+                          <Clock className="w-3.5 h-3.5 text-[#2563EB] dark:text-blue-400 shrink-0" />
+                          <span
+                            className={`font-mono-tabular text-[13px] font-semibold whitespace-nowrap ${
+                              !row.startTime
+                                ? 'text-slate-400 dark:text-slate-500'
+                                : row.done
+                                  ? 'line-through text-slate-400 dark:text-slate-500'
+                                  : 'text-slate-800 dark:text-slate-100'
+                            }`}
+                          >
+                            {row.startTime ? formatTime12h(row.startTime) : 'Set time'}
+                          </span>
                         </span>
-                      )}
-                    </button>
+                        {alarmEnabled && !row.done && alarmPreview && (
+                          <span className="font-mono-tabular text-[10px] text-emerald-700 dark:text-emerald-400 truncate mt-0.5">
+                            alarm {alarmPreview}
+                          </span>
+                        )}
+                      </button>
 
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setTimePickerTarget({ rowId: row.id, field: 'endTime' })
-                      }
-                      aria-label={`End time for row ${rowIndex + 1}: ${
-                        row.endTime ? formatTime12h(row.endTime) : 'not set'
-                      }`}
-                      className="min-h-[44px] px-2.5 py-1.5 rounded-xl border border-slate-200/90 dark:border-slate-800 bg-slate-50/75 dark:bg-[#0D131F] active:bg-blue-50/70 dark:active:bg-blue-950/40 flex flex-col justify-center text-left transition-colors cursor-pointer"
-                    >
-                      <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">
-                        End
-                      </span>
-                      <span className="flex items-center gap-1.5 mt-0.5">
-                        <Clock className="w-3.5 h-3.5 text-[#2563EB] dark:text-blue-400 shrink-0" />
-                        <span
-                          className={`font-mono-tabular text-[13px] font-semibold whitespace-nowrap ${
-                            !row.endTime
-                              ? 'text-slate-400 dark:text-slate-500'
-                              : row.done
-                                ? 'line-through text-slate-400 dark:text-slate-500'
-                                : 'text-slate-800 dark:text-slate-100'
-                          }`}
-                        >
-                          {row.endTime ? formatTime12h(row.endTime) : 'Set time'}
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setTimePickerTarget({ rowId: row.id, field: 'endTime' })
+                        }
+                        aria-label={`End time for row ${rowIndex + 1}: ${
+                          row.endTime ? formatTime12h(row.endTime) : 'not set'
+                        }`}
+                        className="min-h-[44px] px-2.5 py-1.5 rounded-xl border border-slate-200/90 dark:border-slate-800 bg-slate-50/75 dark:bg-[#0D131F] active:bg-blue-50/70 dark:active:bg-blue-950/40 flex flex-col justify-center text-left transition-colors cursor-pointer"
+                      >
+                        <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">
+                          End
                         </span>
-                      </span>
-                    </button>
+                        <span className="flex items-center gap-1.5 mt-0.5">
+                          <Clock className="w-3.5 h-3.5 text-[#2563EB] dark:text-blue-400 shrink-0" />
+                          <span
+                            className={`font-mono-tabular text-[13px] font-semibold whitespace-nowrap ${
+                              !row.endTime
+                                ? 'text-slate-400 dark:text-slate-500'
+                                : row.done
+                                  ? 'line-through text-slate-400 dark:text-slate-500'
+                                  : 'text-slate-800 dark:text-slate-100'
+                            }`}
+                          >
+                            {row.endTime ? formatTime12h(row.endTime) : 'Set time'}
+                          </span>
+                        </span>
+                      </button>
+                    </div>
+
+                    {row.startTime && (
+                      <button
+                        type="button"
+                        onClick={() => onSyncNativeAlarm(row)}
+                        title="Sync to Phone Clock"
+                        aria-label={`Sync "${row.task || 'scheduled task'}" at ${formatTime12h(
+                          row.startTime
+                        )} to Phone Clock`}
+                        className="inline-flex flex-col items-center justify-center min-w-[44px] min-h-[44px] px-2 rounded-xl border border-slate-200/90 dark:border-slate-800 bg-slate-50/75 dark:bg-[#0D131F] text-slate-500 dark:text-slate-400 hover:text-[#2563EB] dark:hover:text-blue-400 active:bg-blue-50 dark:active:bg-blue-950/50 transition-colors shrink-0 cursor-pointer"
+                      >
+                        <AlarmClock className="w-4 h-4" />
+                        <span className="text-[9px] font-semibold tracking-tight mt-0.5">
+                          Clock
+                        </span>
+                      </button>
+                    )}
                   </div>
 
                   {/* Bottom Row: Category Chip + Reason / Note Inline Input */}
@@ -641,7 +663,7 @@ export function ScheduleGrid({
                         />
                       </td>
 
-                      {/* 3. START TIME (12-hour AM/PM button opening ClockTimePickerModal) */}
+                      {/* 3. START TIME (12-hour AM/PM button + Sync to Phone Clock icon) */}
                       <td
                         title={
                           alarmPreview
@@ -652,51 +674,67 @@ export function ScheduleGrid({
                         }
                         className="h-[54px] p-0 border-r border-slate-200/65 dark:border-slate-800/70 focus-within:ring-2 focus-within:ring-inset focus-within:ring-blue-600/80 dark:focus-within:ring-blue-500/80 focus-within:bg-blue-50/35 dark:focus-within:bg-blue-950/25"
                       >
-                        <button
-                          ref={registerCell(row.id, 'startTime')}
-                          type="button"
-                          onClick={() =>
-                            setTimePickerTarget({ rowId: row.id, field: 'startTime' })
-                          }
-                          onKeyDown={(e) => {
-                            if (e.key === 'Enter' || e.key === ' ') {
-                              e.preventDefault();
-                              setTimePickerTarget({ rowId: row.id, field: 'startTime' });
-                              return;
+                        <div className="w-full h-[54px] flex items-center">
+                          <button
+                            ref={registerCell(row.id, 'startTime')}
+                            type="button"
+                            onClick={() =>
+                              setTimePickerTarget({ rowId: row.id, field: 'startTime' })
                             }
-                            handleCellKeyDown(e, rowIndex, 'startTime', row);
-                          }}
-                          aria-label={`Start time for row ${rowIndex + 1}: ${
-                            row.startTime ? formatTime12h(row.startTime) : 'not set'
-                          }`}
-                          className="w-full h-[54px] px-3 flex flex-col justify-center text-left bg-transparent hover:bg-slate-50/80 dark:hover:bg-slate-800/40 focus:outline-none cursor-pointer"
-                        >
-                          <span className="flex items-center gap-1.5">
-                            <Clock
-                              className={`w-3.5 h-3.5 shrink-0 transition-opacity ${
-                                row.done
-                                  ? 'text-blue-400/50 dark:text-blue-400/35'
-                                  : 'text-[#2563EB]/80 dark:text-blue-400/85'
-                              }`}
-                            />
-                            <span
-                              className={`font-mono-tabular text-[13px] leading-tight whitespace-nowrap ${
-                                !row.startTime
-                                  ? 'text-slate-400 dark:text-slate-500'
-                                  : row.done
-                                    ? 'line-through text-slate-400 dark:text-slate-500'
-                                    : 'text-slate-800 dark:text-slate-200 font-medium'
-                              }`}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter' || e.key === ' ') {
+                                e.preventDefault();
+                                setTimePickerTarget({ rowId: row.id, field: 'startTime' });
+                                return;
+                              }
+                              handleCellKeyDown(e, rowIndex, 'startTime', row);
+                            }}
+                            aria-label={`Start time for row ${rowIndex + 1}: ${
+                              row.startTime ? formatTime12h(row.startTime) : 'not set'
+                            }`}
+                            className="flex-1 min-w-0 h-[54px] pl-3 pr-1 flex flex-col justify-center text-left bg-transparent hover:bg-slate-50/80 dark:hover:bg-slate-800/40 focus:outline-none cursor-pointer"
+                          >
+                            <span className="flex items-center gap-1.5">
+                              <Clock
+                                className={`w-3.5 h-3.5 shrink-0 transition-opacity ${
+                                  row.done
+                                    ? 'text-blue-400/50 dark:text-blue-400/35'
+                                    : 'text-[#2563EB]/80 dark:text-blue-400/85'
+                                }`}
+                              />
+                              <span
+                                className={`font-mono-tabular text-[13px] leading-tight whitespace-nowrap ${
+                                  !row.startTime
+                                    ? 'text-slate-400 dark:text-slate-500'
+                                    : row.done
+                                      ? 'line-through text-slate-400 dark:text-slate-500'
+                                      : 'text-slate-800 dark:text-slate-200 font-medium'
+                                }`}
+                              >
+                                {row.startTime ? formatTime12h(row.startTime) : '--:-- --'}
+                              </span>
+                            </span>
+                            {alarmEnabled && !row.done && alarmPreview && (
+                              <span className="pl-5 font-mono-tabular text-[10px] leading-tight text-emerald-700/85 dark:text-emerald-400/80 truncate">
+                                alarm {alarmPreview}
+                              </span>
+                            )}
+                          </button>
+
+                          {row.startTime && (
+                            <button
+                              type="button"
+                              onClick={() => onSyncNativeAlarm(row)}
+                              title="Sync to Phone Clock"
+                              aria-label={`Sync "${row.task || 'scheduled task'}" at ${formatTime12h(
+                                row.startTime
+                              )} to Phone Clock`}
+                              className="inline-flex items-center justify-center w-7 h-7 mr-1.5 rounded-lg text-slate-400 dark:text-slate-500 hover:text-[#2563EB] dark:hover:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-950/50 transition-colors shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-blue-600"
                             >
-                              {row.startTime ? formatTime12h(row.startTime) : '--:-- --'}
-                            </span>
-                          </span>
-                          {alarmEnabled && !row.done && alarmPreview && (
-                            <span className="pl-5 font-mono-tabular text-[10px] leading-tight text-emerald-700/85 dark:text-emerald-400/80 truncate">
-                              alarm {alarmPreview}
-                            </span>
+                              <AlarmClock className="w-3.5 h-3.5" />
+                            </button>
                           )}
-                        </button>
+                        </div>
                       </td>
 
                       {/* 4. END TIME (12-hour AM/PM button opening ClockTimePickerModal) */}
