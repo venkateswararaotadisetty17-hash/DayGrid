@@ -50,12 +50,15 @@ import {
   useBrowserTimerAlarm,
 } from './hooks/useBrowserTimerAlarm';
 import {
+  BackgroundPushStatus,
   buildUpcomingPushAlarms,
+  checkBackgroundPushStatus,
   ensurePushSubscription,
   isWebPushSupported,
   loadWebPushSession,
   sendCelebrationPush,
-  sendDelayedTestNotification,
+  sendClosedAppTestAlarm,
+  subscribeToBackgroundPush,
   syncTasksToPushServer,
 } from './lib/pushNotifications';
 import { onServiceWorkerUpdated } from './lib/swUpdate';
@@ -139,6 +142,12 @@ export default function App() {
   );
   const [pushSessionVersion, setPushSessionVersion] = useState(0);
   const [testPushBusy, setTestPushBusy] = useState(false);
+  const [fixingPush, setFixingPush] = useState(false);
+  const [pushStatus, setPushStatus] = useState<BackgroundPushStatus>({
+    connected: false,
+    checking: true,
+    reason: 'Checking closed-app push connection...',
+  });
   const [highlightedRowId, setHighlightedRowId] = useState<string | null>(null);
   const highlightTimerRef = useRef<number | null>(null);
   const [celebrationBurstNonce, setCelebrationBurstNonce] = useState(0);
@@ -351,6 +360,20 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  const refreshPushDiagnostics = useCallback(async () => {
+    const status = await checkBackgroundPushStatus();
+    setPushStatus(status);
+    setBackgroundPushEnabled(status.connected);
+    if (typeof Notification !== 'undefined') {
+      setNotificationPermission(Notification.permission);
+    }
+  }, []);
+
+  // Refresh live Background Push diagnostics on mount and whenever Alarm Settings opens
+  useEffect(() => {
+    void refreshPushDiagnostics();
+  }, [refreshPushDiagnostics, isAlarmSettingsOpen, pushSessionVersion]);
+
   // Automatically subscribe & register timezone whenever browser notifications are granted
   useEffect(() => {
     if (!isWebPushSupported()) return;
@@ -362,16 +385,19 @@ export default function App() {
         if (!cancelled) {
           setBackgroundPushEnabled(true);
           setPushSessionVersion((v) => v + 1);
+          void refreshPushDiagnostics();
         }
       })
       .catch(() => {
-        // Non-fatal if browser blocks push manager or offline
+        if (!cancelled) {
+          void refreshPushDiagnostics();
+        }
       });
 
     return () => {
       cancelled = true;
     };
-  }, [notificationPermission, alarmEnabled]);
+  }, [notificationPermission, alarmEnabled, refreshPushDiagnostics]);
 
   // Show sleek update toast when a freshly deployed Service Worker takes control
   useEffect(() => {
@@ -380,8 +406,8 @@ export default function App() {
     });
   }, [showToast]);
 
-  // Debounce (500ms) & sync tasks, reminder interval, snoozes, and upcoming alarms to /api/push/sync-tasks,
-  // and immediately flush with keepalive if the user locks/closes the app before the debounce finishes.
+  // Fast 200ms debounce & sync of tasks, leadTimeMinutes, snoozes, and exact triggerAtUtcMs to /api/push/sync-tasks,
+  // plus immediate keepalive flush if the user locks/closes the app before the debounce finishes.
   useEffect(() => {
     if (!backgroundPushEnabled) return;
 
@@ -398,6 +424,7 @@ export default function App() {
       void syncTasksToPushServer(
         {
           tasks: todayRows,
+          leadTimeMinutes: leadMinutes,
           reminderMode: `${leadMinutes}m`,
           date: todayKey,
           alarmEnabled,
@@ -405,10 +432,18 @@ export default function App() {
           alarms,
         },
         { keepalive }
-      );
+      ).then((result) => {
+        if (result && !keepalive) {
+          setPushStatus((prev) =>
+            prev.connected
+              ? { ...prev, scheduledTasksCount: result.synced }
+              : prev
+          );
+        }
+      });
     };
 
-    const timer = window.setTimeout(() => flushSync(false), 500);
+    const timer = window.setTimeout(() => flushSync(false), 200);
 
     const handlePageHide = () => {
       window.clearTimeout(timer);
@@ -1084,7 +1119,60 @@ export default function App() {
     notificationPermission,
   ]);
 
-  const handleTestLockScreenPush = useCallback(async () => {
+  const handleFixBackgroundPush = useCallback(async () => {
+    if (fixingPush) return;
+    setFixingPush(true);
+    try {
+      await subscribeToBackgroundPush();
+      setNotificationPermission(Notification.permission);
+      setBackgroundPushEnabled(true);
+      setAlarmEnabled(true);
+
+      const todayKey = getTodayKey();
+      const todayRows = dateKey === todayKey ? rows : loadDaySchedule(todayKey);
+      const alarms = buildUpcomingPushAlarms(
+        (dKey) => (dKey === dateKey ? rows : loadDaySchedule(dKey)),
+        leadMinutes,
+        true,
+        endTimeAlarmEnabled,
+        snoozedRef.current
+      );
+      await syncTasksToPushServer({
+        tasks: todayRows,
+        leadTimeMinutes: leadMinutes,
+        reminderMode: `${leadMinutes}m`,
+        date: todayKey,
+        alarmEnabled: true,
+        endTimeAlarmEnabled,
+        alarms,
+      });
+
+      await refreshPushDiagnostics();
+      showToast('Background Push connected & tasks synced for closed-app alarms!', {
+        tone: 'success',
+      });
+    } catch (err) {
+      await refreshPushDiagnostics();
+      showToast(
+        err instanceof Error
+          ? err.message
+          : 'Could not enable closed-app push notifications.',
+        { tone: 'error' }
+      );
+    } finally {
+      setFixingPush(false);
+    }
+  }, [
+    dateKey,
+    endTimeAlarmEnabled,
+    fixingPush,
+    leadMinutes,
+    refreshPushDiagnostics,
+    rows,
+    showToast,
+  ]);
+
+  const handleTestClosedAppAlarm = useCallback(async () => {
     if (testPushBusy) return;
     if (!isWebPushSupported()) {
       showToast('Lock-screen Web Push is not supported in this browser.', { tone: 'error' });
@@ -1093,7 +1181,7 @@ export default function App() {
     if (Notification.permission === 'denied') {
       setNotificationPermission('denied');
       showToast(
-        'Browser notifications are blocked in site settings. Enable them to receive lock-screen alerts.',
+        'Browser notifications are blocked in site settings. Enable them to receive closed-app alerts.',
         { tone: 'error' }
       );
       return;
@@ -1101,48 +1189,58 @@ export default function App() {
 
     setTestPushBusy(true);
     try {
-      const firstPending = rows.find((r) => !r.done);
-      await sendDelayedTestNotification({
-        leadMinutes,
-        dateKey,
-        rowId: firstPending?.id,
-        delayMs: 5000,
-      });
+      await sendClosedAppTestAlarm(10);
       setNotificationPermission(Notification.permission);
       setBackgroundPushEnabled(true);
+
       const todayKey = getTodayKey();
       const todayRows = dateKey === todayKey ? rows : loadDaySchedule(todayKey);
       const alarms = buildUpcomingPushAlarms(
         (dKey) => (dKey === dateKey ? rows : loadDaySchedule(dKey)),
         leadMinutes,
         alarmEnabled,
-        endTimeAlarmEnabled
+        endTimeAlarmEnabled,
+        snoozedRef.current
       );
       void syncTasksToPushServer({
         tasks: todayRows,
+        leadTimeMinutes: leadMinutes,
         reminderMode: `${leadMinutes}m`,
         date: todayKey,
         alarmEnabled,
         endTimeAlarmEnabled,
         alarms,
       });
-      showToast('Lock your screen now — Test notification arriving in 5 seconds.', {
-        tone: 'success',
-      });
+      void refreshPushDiagnostics();
+
+      showToast(
+        'Now close the app & lock your phone screen! Alarm will arrive in 10 seconds.',
+        { tone: 'success' }
+      );
     } catch (err) {
       if (typeof Notification !== 'undefined') {
         setNotificationPermission(Notification.permission);
       }
+      void refreshPushDiagnostics();
       showToast(
         err instanceof Error
           ? err.message
-          : 'Could not schedule lock-screen test notification.',
+          : 'Could not schedule closed-app alarm test.',
         { tone: 'error' }
       );
     } finally {
       setTestPushBusy(false);
     }
-  }, [alarmEnabled, dateKey, endTimeAlarmEnabled, leadMinutes, rows, showToast, testPushBusy]);
+  }, [
+    alarmEnabled,
+    dateKey,
+    endTimeAlarmEnabled,
+    leadMinutes,
+    refreshPushDiagnostics,
+    rows,
+    showToast,
+    testPushBusy,
+  ]);
 
   const handleTestLoudBeep = useCallback(() => {
     void unlockAudio().then((ok) => {
@@ -1654,7 +1752,10 @@ export default function App() {
         onTestAlarm={handleTestAlarm}
         onTestLoudBeep={handleTestLoudBeep}
         onTestBrowserAlarmAndNotification={() => void handleTestBrowserAlarmAndNotification()}
-        onTestLockScreenPush={() => void handleTestLockScreenPush()}
+        onTestClosedAppAlarm={() => void handleTestClosedAppAlarm()}
+        pushStatus={pushStatus}
+        fixingPush={fixingPush}
+        onFixBackgroundPush={() => void handleFixBackgroundPush()}
         testPushBusy={testPushBusy}
       />
 

@@ -519,11 +519,11 @@ self.addEventListener('fetch', (event) => {
   );
 });
 
-// Server-driven Web Push (VAPID): wakes the Service Worker even when all tabs/Chrome are closed
+// Server-driven Web Push (VAPID): strictly uses event.waitUntil(Promise.all(...)) so Android OS never kills it while screen is off
 self.addEventListener('push', (event) => {
   let payload: SWPushPayload & { tag?: string } = {
-    title: 'DayGrid Alarm',
-    body: 'Time for your routine!',
+    title: '⏰ DayGrid Alarm',
+    body: 'Your scheduled task is starting now!',
     url: '/?alarm=1',
   };
   if (event.data) {
@@ -534,15 +534,15 @@ self.addEventListener('push', (event) => {
       payload = {
         ...payload,
         type: 'DEVTOOLS_PUSH',
-        title: 'DayGrid Alarm',
-        body: rawText || 'Time for your routine!',
+        title: '⏰ DayGrid Alarm',
+        body: rawText || 'Your scheduled task is starting now!',
       };
     }
   }
 
   const isCelebration = payload.type === 'COMPLETION_CELEBRATION';
-  const title = payload.title || 'DayGrid Alarm';
-  const body = payload.body || 'Time for your routine!';
+  const title = payload.title || '⏰ DayGrid Alarm';
+  const body = payload.body || 'Your scheduled task is starting now!';
   const alarmTitle = payload.task || title;
   const defaultAlarmUrl = isCelebration
     ? '/'
@@ -574,7 +574,7 @@ self.addEventListener('push', (event) => {
     silent: false,
     vibrate: isCelebration
       ? [200, 100, 200, 100, 400]
-      : [500, 200, 500, 200, 500, 200, 500],
+      : [600, 200, 600, 200, 600, 200, 600],
     data: {
       url: safeUrl || '/?alarm=1',
       title: alarmTitle,
@@ -594,38 +594,41 @@ self.addEventListener('push', (event) => {
         : [{ action: 'open', title: 'Stop / Open Alarm' }],
   };
 
-  event.waitUntil(
-    self.registration.showNotification(title, options).then(async () => {
-      if (!isCelebration) {
-        const openClients = await self.clients.matchAll({
-          type: 'window',
-          includeUncontrolled: true,
-        });
-        for (const client of openClients) {
-          client.postMessage({
-            type: 'PLAY_LOUD_ALARM',
-            title: alarmTitle,
-            time: payload.timeLabel || '',
-            timeLabel: payload.timeLabel || '',
-            dateKey: payload.dateKey,
-            rowId: payload.rowId,
-            alertKey: payload.alertKey,
+  const notifyTask = self.registration.showNotification(title, options);
+
+  const broadcastTask = isCelebration
+    ? Promise.resolve()
+    : self.clients
+        .matchAll({ type: 'window', includeUncontrolled: true })
+        .then((openClients) => {
+          openClients.forEach((client) => {
+            client.postMessage({
+              type: 'PLAY_LOUD_ALARM',
+              title: alarmTitle,
+              time: payload.timeLabel || '',
+              timeLabel: payload.timeLabel || '',
+              dateKey: payload.dateKey,
+              rowId: payload.rowId,
+              alertKey: payload.alertKey,
+            });
           });
-        }
-      }
-      if (payload.type === 'TASK_ALARM' && payload.alertKey) {
-        let db: IDBDatabase | null = null;
-        try {
-          db = await openIDB();
-          await markNotified(db, payload.alertKey);
-        } catch {
-          // Non-fatal
-        } finally {
-          db?.close();
-        }
-      }
-    })
-  );
+        })
+        .catch(() => undefined);
+
+  const markIdbTask =
+    payload.type === 'TASK_ALARM' && payload.alertKey
+      ? openIDB()
+          .then(async (db) => {
+            try {
+              await markNotified(db, payload.alertKey!);
+            } finally {
+              db.close();
+            }
+          })
+          .catch(() => undefined)
+      : Promise.resolve();
+
+  event.waitUntil(Promise.all([notifyTask, broadcastTask, markIdbTask]));
 });
 
 self.addEventListener('message', (event) => {

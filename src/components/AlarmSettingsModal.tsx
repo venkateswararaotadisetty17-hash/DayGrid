@@ -1,8 +1,10 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   Bell,
   BellRing,
   Check,
+  CheckCircle2,
   Music2,
   Pencil,
   Play,
@@ -27,6 +29,7 @@ import {
   mapLoudToneToRingtoneId,
   mapRingtoneIdToLoudTone,
 } from '../lib/alarmAudio';
+import { BackgroundPushStatus } from '../lib/pushNotifications';
 import { startRingtonePlayback, stopLoudAlarm } from '../utils/alarmAudio';
 import { formatCountdown } from '../utils/storage';
 import { NotificationTimerButton } from './NotificationTimerButton';
@@ -59,7 +62,10 @@ interface AlarmSettingsModalProps {
   onTestAlarm: () => void;
   onTestLoudBeep: () => void;
   onTestBrowserAlarmAndNotification: () => void;
-  onTestLockScreenPush: () => void;
+  onTestClosedAppAlarm: () => void;
+  pushStatus: BackgroundPushStatus;
+  fixingPush: boolean;
+  onFixBackgroundPush: () => void;
   testPushBusy: boolean;
 }
 
@@ -97,7 +103,10 @@ export function AlarmSettingsModal({
   onTestAlarm,
   onTestLoudBeep,
   onTestBrowserAlarmAndNotification,
-  onTestLockScreenPush,
+  onTestClosedAppAlarm,
+  pushStatus,
+  fixingPush,
+  onFixBackgroundPush,
   testPushBusy,
 }: AlarmSettingsModalProps) {
   const [previewingId, setPreviewingId] = useState<string | null>(null);
@@ -401,52 +410,69 @@ export function AlarmSettingsModal({
             </div>
           </div>
 
-          {/* 2. Lock-Screen OS Push Notifications & 5-Second Test */}
+          {/* 2. Closed-App & Lock-Screen Background Push Diagnostics + 10s Test */}
           {notificationPermission !== 'unsupported' && (
-            <div className="rounded-xl border border-blue-200/80 dark:border-blue-900/60 bg-blue-50/40 dark:bg-blue-950/20 p-3.5 space-y-2.5">
-              <div className="flex items-center justify-between gap-3">
+            <div className="rounded-xl border border-blue-200/80 dark:border-blue-900/60 bg-blue-50/40 dark:bg-blue-950/20 p-3.5 space-y-3">
+              {/* Live Background Push Status Badge */}
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2 min-w-0">
                   <Bell className="w-4 h-4 text-[#2563EB] dark:text-blue-400 shrink-0" />
-                  <div className="min-w-0">
-                    <p className="text-xs font-semibold text-slate-900 dark:text-slate-100">
-                      Lock-Screen OS Push Notifications
-                    </p>
-                    <p className="text-[11px] text-slate-600 dark:text-slate-300">
-                      {notificationPermission === 'granted'
-                        ? 'Active — fires on your lock screen even when the app is closed or screen is off'
-                        : notificationPermission === 'denied'
-                          ? 'Blocked in browser site settings — enable notifications for this site to receive lock-screen alerts'
-                          : 'Allow once to wake your lock screen with real-time OS push notifications'}
-                    </p>
-                  </div>
+                  <p className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                    Closed-App &amp; Lock-Screen Push
+                  </p>
                 </div>
-                {notificationPermission !== 'granted' && (
+
+                {pushStatus.connected ? (
+                  <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-emerald-100 dark:bg-emerald-950/70 text-emerald-800 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800/70">
+                    <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                    <span>Background Push: Connected ✓</span>
+                  </span>
+                ) : (
                   <button
                     type="button"
-                    onClick={onRequestOSNotifications}
-                    className="h-8 px-3 rounded-lg text-xs font-semibold bg-[#2563EB] hover:bg-blue-700 text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                    disabled={fixingPush}
+                    onClick={onFixBackgroundPush}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-red-600 hover:bg-red-700 disabled:opacity-60 text-white transition-colors cursor-pointer"
                   >
-                    {notificationPermission === 'denied' ? 'Blocked' : 'Allow'}
+                    <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                    <span>
+                      {fixingPush
+                        ? 'Connecting...'
+                        : 'Background Push: Not Connected — Tap to Fix'}
+                    </span>
                   </button>
                 )}
               </div>
 
+              <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
+                {pushStatus.connected
+                  ? `${pushStatus.reason}${
+                      typeof pushStatus.scheduledTasksCount === 'number' &&
+                      pushStatus.scheduledTasksCount > 0
+                        ? ` (${pushStatus.scheduledTasksCount} scheduled alarm${
+                            pushStatus.scheduledTasksCount === 1 ? '' : 's'
+                          } synced on server)`
+                        : ''
+                    }`
+                  : pushStatus.reason}
+              </p>
+
               {notificationPermission !== 'denied' && (
-                <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-blue-200/60 dark:border-blue-900/50">
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-2.5 border-t border-blue-200/60 dark:border-blue-900/50">
                   <p className="text-[11px] text-slate-600 dark:text-slate-400">
-                    Sends a 5-second delayed push so you can lock your phone and verify delivery.
+                    Tap, close the app &amp; lock your phone screen to test real Doze wake-up.
                   </p>
                   <button
                     type="button"
                     disabled={testPushBusy}
-                    onClick={onTestLockScreenPush}
+                    onClick={onTestClosedAppAlarm}
                     className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg text-xs font-semibold bg-[#2563EB] hover:bg-blue-700 disabled:opacity-60 text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                   >
                     <Smartphone className="w-3.5 h-3.5" />
                     <span>
                       {testPushBusy
-                        ? 'Sending in 5s...'
-                        : 'Test Notification (Lock Screen)'}
+                        ? 'Sending in 10s...'
+                        : 'Test Closed-App Alarm (10s)'}
                     </span>
                   </button>
                 </div>

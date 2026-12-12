@@ -10,6 +10,7 @@ import type { PushSubscription } from 'web-push';
 interface ScheduledPushAlarm {
   alertKey: string;
   triggerAtMs: number;
+  triggerAtUtcMs?: number;
   dateKey: string;
   rowId: string;
   alarmType: 'start' | 'end';
@@ -28,6 +29,7 @@ interface SyncedTaskSnapshot {
   task: string;
   category: string;
   reason: string;
+  triggerAtUtcMs?: number;
 }
 
 interface DevicePushRecord {
@@ -76,19 +78,20 @@ const PUSH_STORE_PATH = path.resolve(DATA_DIR, 'push-store.json');
 const VAPID_STORE_PATH = path.resolve(DATA_DIR, 'vapid-keys.json');
 const MAX_DEVICES = 2000;
 const MAX_ALARMS_PER_DEVICE = 100;
-const DISPATCH_INTERVAL_MS = 15_000; // 15-second continuous server-side push tick loop
-const DISPATCH_GRACE_WINDOW_MS = 2 * 60 * 60 * 1000; // 2 hours
+const DISPATCH_INTERVAL_MS = 10_000; // 10-second continuous server-side push tick loop
+const DISPATCH_SAFETY_WINDOW_MS = 120_000; // 2-minute safety window for closed-app alarm firing
+const DISPATCH_GRACE_WINDOW_MS = DISPATCH_SAFETY_WINDOW_MS;
 const MAX_LOOKAHEAD_MS = 72 * 60 * 60 * 1000; // 72 hours
 const SENT_KEY_RETENTION_MS = 48 * 60 * 60 * 1000; // 48 hours
-const MAX_TEST_DELAY_MS = 15_000;
+const MAX_TEST_DELAY_MS = 30_000;
 
 // Critical Android Doze / mobile lock-screen wake-up delivery options for Web Push (FCM / APNs).
 // Note: web-push maps top-level TTL, urgency, and topic directly to HTTP headers
-// (`TTL: 86400`, `Urgency: high`, `Topic: daygrid-reminder`) and rejects duplicating them in `headers`.
+// (`TTL: 86400`, `Urgency: high`, `Topic: daygrid-alarm`) and rejects duplicating them in `headers`.
 const HIGH_PRIORITY_PUSH_OPTIONS: webpush.RequestOptions = {
   TTL: 86400,
   urgency: 'high',
-  topic: 'daygrid-reminder',
+  topic: 'daygrid-alarm',
 };
 
 const ALLOWED_PUSH_EXACT_HOSTS = new Set([
@@ -373,7 +376,12 @@ function buildAlarmsFromTasks(
   return derived.slice(0, MAX_ALARMS_PER_DEVICE);
 }
 
-function configureVapid(): { publicKey: string; ephemeral: boolean } {
+function configureVapid(): {
+  publicKey: string;
+  ephemeral: boolean;
+  configured: boolean;
+  source: 'env' | 'disk' | 'ephemeral';
+} {
   const envPublic = process.env.VAPID_PUBLIC_KEY?.trim() || '';
   const envPrivate = process.env.VAPID_PRIVATE_KEY?.trim() || '';
   const envSubject = process.env.VAPID_SUBJECT?.trim() || 'mailto:notifications@daygrid.app';
@@ -387,7 +395,8 @@ function configureVapid(): { publicKey: string; ephemeral: boolean } {
   if (hasValidEnvKeys) {
     try {
       webpush.setVapidDetails(envSubject, envPublic, envPrivate);
-      return { publicKey: envPublic, ephemeral: false };
+      console.log(`[DayGrid Push] VAPID configured from environment variables (${envSubject}).`);
+      return { publicKey: envPublic, ephemeral: false, configured: true, source: 'env' };
     } catch (err) {
       console.warn(
         '[DayGrid Push] Invalid VAPID_PUBLIC_KEY/VAPID_PRIVATE_KEY in environment; checking persisted disk keys.',
@@ -413,7 +422,8 @@ function configureVapid(): { publicKey: string; ephemeral: boolean } {
         saved.privateKey.length > 20
       ) {
         webpush.setVapidDetails(envSubject, saved.publicKey, saved.privateKey);
-        return { publicKey: saved.publicKey, ephemeral: false };
+        console.log('[DayGrid Push] VAPID configured from persisted ./data/vapid-keys.json.');
+        return { publicKey: saved.publicKey, ephemeral: false, configured: true, source: 'disk' };
       }
     }
   } catch {
@@ -432,12 +442,14 @@ function configureVapid(): { publicKey: string; ephemeral: boolean } {
         JSON.stringify({ publicKey: generated.publicKey, privateKey: generated.privateKey }, null, 2),
         { encoding: 'utf8', mode: 0o600 }
       );
-      return { publicKey: generated.publicKey, ephemeral: false };
+      console.log('[DayGrid Push] Generated and persisted new VAPID keys to ./data/vapid-keys.json.');
+      return { publicKey: generated.publicKey, ephemeral: false, configured: true, source: 'disk' };
     }
   } catch {
     // Non-fatal if disk is read-only
   }
-  return { publicKey: generated.publicKey, ephemeral: true };
+  console.warn('[DayGrid Push] Using ephemeral in-memory VAPID keys (set VAPID_PUBLIC_KEY & VAPID_PRIVATE_KEY env vars for multi-restart persistence).');
+  return { publicKey: generated.publicKey, ephemeral: true, configured: true, source: 'ephemeral' };
 }
 
 const vapid = configureVapid();
@@ -621,7 +633,8 @@ function sanitizeIncomingAlarms(rawAlarms: unknown[]): ScheduledPushAlarm[] {
     const alertKey = clampString(item.alertKey, 160);
     const dateKey = clampString(item.dateKey, 16);
     const rowId = clampString(item.rowId, 80);
-    const triggerAtMs = Number(item.triggerAtMs);
+    const rawTrigger = item.triggerAtUtcMs ?? item.triggerAtMs;
+    const triggerAtMs = Number(rawTrigger);
     const alarmType = item.alarmType === 'end' ? 'end' : 'start';
 
     if (
@@ -629,7 +642,7 @@ function sanitizeIncomingAlarms(rawAlarms: unknown[]): ScheduledPushAlarm[] {
       !rowId ||
       !/^\d{4}-\d{2}-\d{2}$/.test(dateKey) ||
       !Number.isFinite(triggerAtMs) ||
-      triggerAtMs < now - DISPATCH_GRACE_WINDOW_MS ||
+      triggerAtMs < now - DISPATCH_SAFETY_WINDOW_MS ||
       triggerAtMs > now + MAX_LOOKAHEAD_MS
     ) {
       continue;
@@ -638,6 +651,7 @@ function sanitizeIncomingAlarms(rawAlarms: unknown[]): ScheduledPushAlarm[] {
     sanitized.push({
       alertKey,
       triggerAtMs,
+      triggerAtUtcMs: triggerAtMs,
       dateKey,
       rowId,
       alarmType,
@@ -659,6 +673,7 @@ function sanitizeIncomingTasks(rawTasks: unknown[]): SyncedTaskSnapshot[] {
     if (!id) continue;
     const startTime = clampString(item.startTime, 10);
     const endTime = clampString(item.endTime, 10);
+    const triggerAtUtcMs = Number(item.triggerAtUtcMs);
     sanitized.push({
       id,
       done: Boolean(item.done),
@@ -669,6 +684,7 @@ function sanitizeIncomingTasks(rawTasks: unknown[]): SyncedTaskSnapshot[] {
       task: clampString(item.task, 140, 'Scheduled Task'),
       category: clampString(item.category, 40),
       reason: clampString(item.reason, 200),
+      triggerAtUtcMs: Number.isFinite(triggerAtUtcMs) ? triggerAtUtcMs : undefined,
     });
   }
   return sanitized;
@@ -718,26 +734,29 @@ async function runPushDispatchCycle(): Promise<void> {
     }
 
     for (const alarm of record.alarms) {
+      const targetTriggerMs = alarm.triggerAtUtcMs ?? alarm.triggerAtMs;
       const reminderHash = hashReminderId(alarm.alertKey);
       const inFlightKey = `${deviceId}:${reminderHash}`;
       if (record.sentReminders.has(reminderHash) || inFlightReminders.has(inFlightKey)) continue;
-      if (now < alarm.triggerAtMs) continue;
-      if (now > alarm.triggerAtMs + DISPATCH_GRACE_WINDOW_MS) continue;
+      if (now < targetTriggerMs) continue;
+      if (now - targetTriggerMs >= DISPATCH_SAFETY_WINDOW_MS) continue;
 
       inFlightReminders.add(inFlightKey);
 
+      const alarmTitle = alarm.task || 'Scheduled Task';
+      const alarmTimeLabel = alarm.timeLabel || 'Now';
       const pushPayload = {
         type: 'TASK_ALARM',
         alertKey: alarm.alertKey,
-        tag: `daygrid-alarm-${reminderHash.slice(0, 12)}`,
+        tag: `daygrid-alarm-${alarm.rowId || reminderHash.slice(0, 12)}`,
         dateKey: alarm.dateKey,
         rowId: alarm.rowId,
         alarmType: alarm.alarmType,
-        task: alarm.task,
-        timeLabel: alarm.timeLabel,
-        title: alarm.title,
-        body: alarm.body,
-        url: `/?alarm=1&title=${encodeURIComponent(alarm.task)}&time=${encodeURIComponent(alarm.timeLabel)}&date=${encodeURIComponent(alarm.dateKey)}&taskId=${encodeURIComponent(alarm.rowId)}`,
+        task: alarmTitle,
+        timeLabel: alarmTimeLabel,
+        title: `⏰ DayGrid Alarm: ${alarmTitle}`,
+        body: `Scheduled for ${alarmTimeLabel} — Tap to Stop Alarm`,
+        url: `/?alarm=1&title=${encodeURIComponent(alarmTitle)}&time=${encodeURIComponent(alarmTimeLabel)}&date=${encodeURIComponent(alarm.dateKey)}&taskId=${encodeURIComponent(alarm.rowId)}`,
         sentAt: now,
       };
 
@@ -772,18 +791,34 @@ async function startServer(): Promise<void> {
   app.use(express.json({ limit: '128kb' }));
 
   app.get('/api/health', (_req: Request, res: Response) => {
+    const now = Date.now();
+    let scheduledTasksCount = 0;
+    for (const rec of devices.values()) {
+      scheduledTasksCount += rec.alarms.filter((a) => {
+        const triggerMs = a.triggerAtUtcMs ?? a.triggerAtMs;
+        return triggerMs >= now - DISPATCH_SAFETY_WINDOW_MS;
+      }).length;
+    }
+
     res.json({
       ok: true,
       status: 'ok',
-      timestamp: Date.now(),
+      vapidConfigured: vapid.configured && Boolean(vapid.publicKey),
+      vapidSource: vapid.source,
+      subscriptionsCount: devices.size,
+      scheduledTasksCount,
       activeSubscriptions: devices.size,
-      pushReady: true,
+      pushReady: vapid.configured && Boolean(vapid.publicKey),
+      serverTimeUtc: new Date(now).toISOString(),
+      timestamp: now,
     });
   });
 
   app.get('/api/push/vapid-public-key', (_req: Request, res: Response) => {
     res.json({
-      publicKey: vapid.publicKey,
+      publicKey: vapid.publicKey || '',
+      vapidConfigured: vapid.configured && Boolean(vapid.publicKey),
+      source: vapid.source,
       ephemeral: vapid.ephemeral,
     });
   });
@@ -859,7 +894,7 @@ async function startServer(): Promise<void> {
     });
   });
 
-  // Primary task & reminder sync endpoint (accepts tasks + reminderMode + date + optional precomputed alarms)
+  // Primary task & reminder sync endpoint (accepts tasks + leadTimeMinutes/reminderMode + date + precomputed alarms with triggerAtUtcMs)
   app.post('/api/push/sync-tasks', (req: Request, res: Response) => {
     const body = req.body as
       | {
@@ -867,6 +902,7 @@ async function startServer(): Promise<void> {
           endpoint?: unknown;
           tasks?: unknown;
           alarms?: unknown;
+          leadTimeMinutes?: unknown;
           reminderMode?: unknown;
           date?: unknown;
           timezone?: unknown;
@@ -889,10 +925,12 @@ async function startServer(): Promise<void> {
       record.timezoneOffsetMinutes = sanitizeTimezoneOffset(body.timezoneOffsetMinutes);
     }
 
+    const rawReminderMode =
+      body?.leadTimeMinutes !== undefined ? body.leadTimeMinutes : body?.reminderMode;
     const reminderMode = clampString(
-      typeof body?.reminderMode === 'number'
-        ? `${body.reminderMode}m`
-        : body?.reminderMode,
+      typeof rawReminderMode === 'number'
+        ? `${rawReminderMode}m`
+        : rawReminderMode,
       16,
       record.reminderMode || '5m'
     );
@@ -1034,6 +1072,59 @@ async function startServer(): Promise<void> {
     }
 
     res.json({ delivered: true });
+  });
+
+  // Closed-app & Lock-Screen 10-second delayed test alarm endpoint
+  app.post('/api/push/test-closed', (req: Request, res: Response) => {
+    const body = req.body as
+      | {
+          deviceId?: unknown;
+          endpoint?: unknown;
+          delaySeconds?: unknown;
+        }
+      | undefined;
+
+    const record = findAuthorizedDevice(req, body?.deviceId, body?.endpoint);
+    if (!record) {
+      res.status(401).json({ error: 'Push subscription not authorized or expired.' });
+      return;
+    }
+
+    const rawSeconds = body?.delaySeconds === undefined ? 10 : Number(body.delaySeconds);
+    const delaySeconds = Number.isFinite(rawSeconds)
+      ? Math.max(1, Math.min(30, Math.round(rawSeconds)))
+      : 10;
+    const delayMs = delaySeconds * 1000;
+    const targetDeviceId = record.deviceId;
+
+    const timer = setTimeout(() => {
+      const currentRecord = devices.get(targetDeviceId);
+      if (!currentRecord) return;
+      const fireTimeLabel = new Date().toLocaleTimeString('en-US', {
+        hour: 'numeric',
+        minute: '2-digit',
+        timeZone: currentRecord.timezone || 'UTC',
+      });
+      const testTitle = 'Closed-App Alarm Test';
+      void sendWebPush(targetDeviceId, currentRecord, {
+        type: 'TEST_PUSH',
+        alertKey: `test-closed:${Date.now()}`,
+        tag: `daygrid-alarm-test-${Date.now()}`,
+        task: testTitle,
+        timeLabel: fireTimeLabel,
+        title: `⏰ DayGrid Alarm: ${testTitle}`,
+        body: `Scheduled for ${fireTimeLabel} — Tap to Stop Alarm`,
+        url: `/?alarm=1&title=${encodeURIComponent(testTitle)}&time=${encodeURIComponent(fireTimeLabel)}`,
+        sentAt: Date.now(),
+      });
+    }, delayMs);
+    timer.unref();
+
+    res.json({
+      scheduled: true,
+      delaySeconds,
+      delayMs,
+    });
   });
 
   app.post('/api/push/celebrate', async (req: Request, res: Response) => {

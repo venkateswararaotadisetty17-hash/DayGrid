@@ -21,6 +21,7 @@ export interface WebPushSession {
 export interface SyncPushAlarmPayload {
   alertKey: string;
   triggerAtMs: number;
+  triggerAtUtcMs: number;
   dateKey: string;
   rowId: string;
   alarmType: 'start' | 'end';
@@ -33,10 +34,20 @@ export interface SyncPushAlarmPayload {
 export interface SyncTasksPayload {
   tasks: ScheduleRow[];
   reminderMode: string;
+  leadTimeMinutes?: LeadMinutesOption;
   date: string;
   alarmEnabled: boolean;
   endTimeAlarmEnabled: boolean;
   alarms?: SyncPushAlarmPayload[];
+}
+
+export interface BackgroundPushStatus {
+  connected: boolean;
+  checking: boolean;
+  reason: string;
+  vapidConfigured?: boolean;
+  subscriptionsCount?: number;
+  scheduledTasksCount?: number;
 }
 
 export function isWebPushSupported(): boolean {
@@ -310,13 +321,14 @@ export function buildUpcomingPushAlarms(
       alarms.push({
         alertKey: snooze.alertKey,
         triggerAtMs: snooze.fireAtMs,
+        triggerAtUtcMs: snooze.fireAtMs,
         dateKey: snooze.dateKey || todayKey,
         rowId: snooze.rowId || 'snoozed',
         alarmType: snooze.alarmType || 'start',
         task: snooze.task || 'Scheduled Task',
         timeLabel,
-        title: `Snoozed Alarm: ${snooze.task || 'Scheduled Task'}`,
-        body: `Snoozed reminder ringing at ${timeLabel}`,
+        title: `⏰ DayGrid Alarm: ${snooze.task || 'Scheduled Task'}`,
+        body: `Scheduled for ${timeLabel} — Tap to Stop Alarm`,
       });
     }
   }
@@ -330,20 +342,17 @@ export function buildUpcomingPushAlarms(
         const triggerAtMs = getTaskTriggerTimestamp(dateKey, row.startTime, leadMinutes);
         if (triggerAtMs !== null && triggerAtMs > now - 60_000) {
           const timeLabel = formatTime12h(row.startTime);
-          const bodyParts = [`Starts at ${timeLabel} (${row.category})`];
-          if (row.reason.trim()) {
-            bodyParts.push(`Note: ${row.reason.trim()}`);
-          }
           alarms.push({
             alertKey: `${dateKey}:${row.id}:${row.startTime}:${leadMinutes}`,
             triggerAtMs,
+            triggerAtUtcMs: triggerAtMs,
             dateKey,
             rowId: row.id,
             alarmType: 'start',
             task: row.task || 'Scheduled Task',
             timeLabel,
-            title: `Upcoming in ${leadMinutes} min: ${row.task || 'Scheduled Task'}`,
-            body: bodyParts.join('\n'),
+            title: `⏰ DayGrid Alarm: ${row.task || 'Scheduled Task'}`,
+            body: `Scheduled for ${timeLabel} — Tap to Stop Alarm`,
           });
         }
       }
@@ -352,20 +361,17 @@ export function buildUpcomingPushAlarms(
         const endTriggerAtMs = getTaskTriggerTimestamp(dateKey, row.endTime, 0);
         if (endTriggerAtMs !== null && endTriggerAtMs > now - 60_000) {
           const timeLabel = formatTime12h(row.endTime);
-          const bodyParts = [`End Time: ${timeLabel} (${row.category})`];
-          if (row.reason.trim()) {
-            bodyParts.push(`Note: ${row.reason.trim()}`);
-          }
           alarms.push({
             alertKey: `${dateKey}:${row.id}:end:${row.endTime}`,
             triggerAtMs: endTriggerAtMs,
+            triggerAtUtcMs: endTriggerAtMs,
             dateKey,
             rowId: row.id,
             alarmType: 'end',
             task: row.task || 'Scheduled Task',
             timeLabel,
-            title: `End Time Reached: ${row.task || 'Scheduled Task'}`,
-            body: bodyParts.join('\n'),
+            title: `⏰ DayGrid Alarm: ${row.task || 'Scheduled Task'}`,
+            body: `Scheduled for ${timeLabel} — Tap to Stop Alarm`,
           });
         }
       }
@@ -394,6 +400,19 @@ export async function syncTasksToPushServer(
   }
 
   const { timezone, timezoneOffsetMinutes } = getClientTimezone();
+  const parsedLead =
+    payload.leadTimeMinutes ??
+    (Number.parseInt(payload.reminderMode, 10) || 1);
+  const enrichedTasks = payload.tasks.map((task) => {
+    const triggerAtUtcMs =
+      !task.done && task.startTime
+        ? getTaskTriggerTimestamp(payload.date, task.startTime, parsedLead) ?? undefined
+        : undefined;
+    return {
+      ...task,
+      triggerAtUtcMs,
+    };
+  });
 
   const postSync = (activeSession: WebPushSession) =>
     fetch('/api/push/sync-tasks', {
@@ -406,7 +425,8 @@ export async function syncTasksToPushServer(
       body: JSON.stringify({
         deviceId: activeSession.deviceId,
         endpoint: activeSession.endpoint,
-        tasks: payload.tasks,
+        tasks: enrichedTasks,
+        leadTimeMinutes: parsedLead,
         reminderMode: payload.reminderMode,
         date: payload.date,
         alarmEnabled: payload.alarmEnabled,
@@ -534,3 +554,153 @@ export async function sendCelebrationPush(
     return false;
   }
 }
+
+/**
+ * Verifies end-to-end closed-app Web Push readiness:
+ * browser support, notification permission, server VAPID health, and active PushManager subscription.
+ */
+export async function checkBackgroundPushStatus(): Promise<BackgroundPushStatus> {
+  if (!isWebPushSupported()) {
+    return {
+      connected: false,
+      checking: false,
+      reason: 'Browser does not support Service Worker Web Push (install PWA on Android/Chrome or iOS 16.4+).',
+    };
+  }
+
+  if (Notification.permission === 'denied') {
+    return {
+      connected: false,
+      checking: false,
+      reason: 'Notifications are blocked in browser site settings — allow notifications for this site.',
+    };
+  }
+
+  if (Notification.permission !== 'granted') {
+    return {
+      connected: false,
+      checking: false,
+      reason: 'Notification permission not granted yet.',
+    };
+  }
+
+  let healthData: {
+    vapidConfigured?: boolean;
+    subscriptionsCount?: number;
+    scheduledTasksCount?: number;
+  } | null = null;
+
+  try {
+    const res = await fetch('/api/health', { cache: 'no-store' });
+    if (!res.ok) {
+      return {
+        connected: false,
+        checking: false,
+        reason: 'Push server health check failed.',
+      };
+    }
+    healthData = (await res.json()) as {
+      vapidConfigured?: boolean;
+      subscriptionsCount?: number;
+      scheduledTasksCount?: number;
+    };
+  } catch {
+    return {
+      connected: false,
+      checking: false,
+      reason: 'Offline — cannot reach DayGrid push server.',
+    };
+  }
+
+  if (!healthData?.vapidConfigured) {
+    return {
+      connected: false,
+      checking: false,
+      reason: 'Server VAPID keys are not configured.',
+      vapidConfigured: false,
+    };
+  }
+
+  try {
+    const registration = await Promise.race([
+      navigator.serviceWorker.ready,
+      new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 2000)),
+    ]);
+    const subscription = registration
+      ? await registration.pushManager.getSubscription()
+      : null;
+    const session = loadWebPushSession();
+
+    if (!subscription || !session) {
+      return {
+        connected: false,
+        checking: false,
+        reason: 'Device push subscription is not active yet.',
+        vapidConfigured: true,
+        subscriptionsCount: healthData.subscriptionsCount,
+        scheduledTasksCount: healthData.scheduledTasksCount,
+      };
+    }
+
+    return {
+      connected: true,
+      checking: false,
+      reason: 'Ready to wake your phone even when DayGrid is closed or screen is locked.',
+      vapidConfigured: true,
+      subscriptionsCount: healthData.subscriptionsCount,
+      scheduledTasksCount: healthData.scheduledTasksCount,
+    };
+  } catch {
+    return {
+      connected: false,
+      checking: false,
+      reason: 'Could not verify PushManager subscription.',
+      vapidConfigured: true,
+    };
+  }
+}
+
+/**
+ * Triggers POST /api/push/test-closed with a server-side 10-second setTimeout
+ * so the user can close DayGrid & lock their phone screen to verify closed-app delivery.
+ */
+export async function sendClosedAppTestAlarm(
+  delaySeconds = 10
+): Promise<{ scheduled: boolean; delaySeconds: number; delayMs: number }> {
+  let session = loadWebPushSession();
+  if (!session) {
+    session = await subscribeToBackgroundPush();
+  }
+
+  const postClosedTest = (activeSession: WebPushSession) =>
+    fetch('/api/push/test-closed', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${activeSession.authToken}`,
+      },
+      body: JSON.stringify({
+        deviceId: activeSession.deviceId,
+        endpoint: activeSession.endpoint,
+        delaySeconds,
+      }),
+    });
+
+  let res = await postClosedTest(session);
+  if ((res.status === 401 || res.status === 410) && Notification.permission === 'granted') {
+    session = await ensurePushSubscription(false);
+    res = await postClosedTest(session);
+  }
+
+  if (!res.ok) {
+    const errBody = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new Error(errBody.error || 'Could not schedule closed-app push test.');
+  }
+
+  return (await res.json()) as {
+    scheduled: boolean;
+    delaySeconds: number;
+    delayMs: number;
+  };
+}
+

@@ -1,7 +1,7 @@
 /* DayGrid Service Worker — Auto-Updating App Shell + Web Push (VAPID) */
 const CACHE_NAME =
   'daygrid-shell-' +
-  (self.__WB_MANIFEST_VERSION || '2026-12-11-r5');
+  (self.__WB_MANIFEST_VERSION || '2026-12-11-r6');
 const IDB_NAME = 'DaySheetOfflineDB';
 const IDB_VERSION = 2;
 const STORE_SCHEDULES = 'schedules';
@@ -424,11 +424,11 @@ self.addEventListener('fetch', (event) => {
   );
 });
 
-// Server-driven Web Push (VAPID): wakes the Service Worker on lock screen / closed app
+// Server-driven Web Push (VAPID): strictly uses event.waitUntil(Promise.all(...)) so Android OS never kills it while screen is off
 self.addEventListener('push', (event) => {
   let payload = {
-    title: 'DayGrid Alarm',
-    body: 'Time for your routine!',
+    title: '⏰ DayGrid Alarm',
+    body: 'Your scheduled task is starting now!',
     url: '/?alarm=1',
   };
   try {
@@ -442,7 +442,7 @@ self.addEventListener('push', (event) => {
   }
 
   const isCelebration = payload.type === 'COMPLETION_CELEBRATION';
-  const alarmTitle = payload.task || payload.title || 'DayGrid Alarm';
+  const alarmTitle = payload.task || payload.title || '⏰ DayGrid Alarm';
   const defaultAlarmUrl = isCelebration
     ? '/'
     : `/?alarm=1&title=${encodeURIComponent(alarmTitle)}${
@@ -455,7 +455,7 @@ self.addEventListener('push', (event) => {
   const hasTaskTarget = Boolean(payload.dateKey && payload.rowId);
 
   const options = {
-    body: payload.body || 'Time for your routine!',
+    body: payload.body || 'Your scheduled task is starting now!',
     icon: '/icon-192.png',
     badge: '/icon-192.png',
     tag:
@@ -468,7 +468,7 @@ self.addEventListener('push', (event) => {
     silent: false,
     vibrate: isCelebration
       ? [200, 100, 200, 100, 400]
-      : [500, 200, 500, 200, 500, 200, 500],
+      : [600, 200, 600, 200, 600, 200, 600],
     data: {
       url: safeUrl || '/?alarm=1',
       title: alarmTitle,
@@ -488,16 +488,17 @@ self.addEventListener('push', (event) => {
         : [{ action: 'open', title: 'Stop / Open Alarm' }],
   };
 
-  event.waitUntil(
-    self.registration
-      .showNotification(payload.title || 'DayGrid Alarm', options)
-      .then(async () => {
-        if (!isCelebration) {
-          const openClients = await self.clients.matchAll({
-            type: 'window',
-            includeUncontrolled: true,
-          });
-          for (const client of openClients) {
+  const notifyTask = self.registration.showNotification(
+    payload.title || '⏰ DayGrid Alarm',
+    options
+  );
+
+  const broadcastTask = isCelebration
+    ? Promise.resolve()
+    : self.clients
+        .matchAll({ type: 'window', includeUncontrolled: true })
+        .then((openClients) => {
+          openClients.forEach((client) => {
             client.postMessage({
               type: 'PLAY_LOUD_ALARM',
               title: alarmTitle,
@@ -507,21 +508,24 @@ self.addEventListener('push', (event) => {
               rowId: payload.rowId,
               alertKey: payload.alertKey,
             });
-          }
-        }
-        if (payload.type === 'TASK_ALARM' && payload.alertKey) {
-          let db = null;
-          try {
-            db = await openIDB();
-            await markNotified(db, payload.alertKey);
-          } catch {
-            // Non-fatal
-          } finally {
-            db?.close();
-          }
-        }
-      })
-  );
+          });
+        })
+        .catch(() => undefined);
+
+  const markIdbTask =
+    payload.type === 'TASK_ALARM' && payload.alertKey
+      ? openIDB()
+          .then(async (db) => {
+            try {
+              await markNotified(db, payload.alertKey);
+            } finally {
+              db.close();
+            }
+          })
+          .catch(() => undefined)
+      : Promise.resolve();
+
+  event.waitUntil(Promise.all([notifyTask, broadcastTask, markIdbTask]));
 });
 
 self.addEventListener('message', (event) => {
