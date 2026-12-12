@@ -1,8 +1,9 @@
 import {
-  BUILTIN_RINGTONES,
+  AlertSoundMode,
   BackupPayload,
   CATEGORIES,
   CategoryOption,
+  DEFAULT_RINGTONES,
   DaySummary,
   LeadMinutesOption,
   MonthlyStats,
@@ -15,10 +16,10 @@ const INIT_KEY = 'daysheet:initialized_v2';
 const THEME_KEY = 'daysheet:theme';
 const LEAD_MINUTES_KEY = 'daysheet:leadMinutes';
 const NOTIF_ENABLED_KEY = 'daysheet:notificationsEnabled';
-const ACTIVE_RINGTONE_KEY = 'daysheet:activeRingtoneId';
+const SOUND_MODE_KEY = 'daysheet:soundMode';
+const RINGTONE_ID_KEY = 'daysheet:ringtoneId';
 const ALARM_VOLUME_KEY = 'daysheet:alarmVolume';
-const ALARM_LOOP_KEY = 'daysheet:alarmLoop';
-const END_TIME_ALARM_KEY = 'daysheet:endTimeAlarmEnabled';
+const RING_AT_EXACT_START_KEY = 'daysheet:ringAtExactStart';
 
 export function createRowId(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -158,6 +159,18 @@ export function formatCountdown(msRemaining: number): string {
   return mins > 0 ? `in ${hours}h ${mins}m` : `in ${hours}h`;
 }
 
+export function formatPreciseCountdown(msRemaining: number): string {
+  const totalSeconds = Math.max(0, Math.ceil(msRemaining / 1000));
+  const hours = Math.floor(totalSeconds / 3600);
+  const mins = Math.floor((totalSeconds % 3600) / 60);
+  const secs = totalSeconds % 60;
+  const pad = (n: number) => String(n).padStart(2, '0');
+  if (hours > 0) {
+    return `${hours}:${pad(mins)}:${pad(secs)}`;
+  }
+  return `${pad(mins)}:${pad(secs)}`;
+}
+
 export function suggestNextTimeRange(rows: ScheduleRow[]): {
   startTime: string;
   endTime: string;
@@ -234,7 +247,6 @@ function sanitizeRow(raw: unknown): ScheduleRow | null {
     done: Boolean(obj.done),
     startTime,
     endTime,
-    ...(typeof obj.endTimeAlarm === 'boolean' ? { endTimeAlarm: obj.endTimeAlarm } : {}),
     task: typeof obj.task === 'string' ? obj.task : '',
     category: normalizeCategory(obj.category),
     reason,
@@ -403,17 +415,49 @@ export function saveTheme(theme: 'light' | 'dark'): void {
 
 export function loadLeadMinutes(): LeadMinutesOption {
   try {
-    const raw = Number(localStorage.getItem(LEAD_MINUTES_KEY));
-    if (raw === 1 || raw === 2 || raw === 5 || raw === 10) return raw;
+    const rawStr = localStorage.getItem(LEAD_MINUTES_KEY);
+    if (rawStr !== null) {
+      const raw = Number(rawStr);
+      if (
+        raw === 0 ||
+        raw === 1 ||
+        raw === 2 ||
+        raw === 5 ||
+        raw === 10 ||
+        raw === 15 ||
+        raw === 30
+      ) {
+        return raw;
+      }
+    }
   } catch {
-    // Default 1 minute
+    // Default 5 minutes
   }
-  return 1;
+  return 5;
 }
 
 export function saveLeadMinutes(minutes: LeadMinutesOption): void {
   try {
     localStorage.setItem(LEAD_MINUTES_KEY, String(minutes));
+  } catch {
+    // Ignore
+  }
+}
+
+export function loadRingAtExactStart(): boolean {
+  try {
+    const raw = localStorage.getItem(RING_AT_EXACT_START_KEY);
+    if (raw === '0') return false;
+    if (raw === '1') return true;
+  } catch {
+    // Ignore
+  }
+  return true;
+}
+
+export function saveRingAtExactStart(enabled: boolean): void {
+  try {
+    localStorage.setItem(RING_AT_EXACT_START_KEY, enabled ? '1' : '0');
   } catch {
     // Ignore
   }
@@ -438,26 +482,49 @@ export function saveNotificationsEnabled(enabled: boolean): void {
   }
 }
 
-export function loadActiveRingtoneId(): string {
+export function loadSoundMode(): AlertSoundMode {
   try {
-    const saved = localStorage.getItem(ACTIVE_RINGTONE_KEY);
-    if (saved && (saved.startsWith('builtin:') || saved.startsWith('custom:'))) {
-      if (saved.startsWith('builtin:')) {
-        const valid = BUILTIN_RINGTONES.some((b) => b.id === saved);
-        if (valid) return saved;
-      } else {
-        return saved;
-      }
+    const saved = localStorage.getItem(SOUND_MODE_KEY);
+    if (saved === 'LOUD_ALARM' || saved === 'GENTLE_CHIME') {
+      return saved;
     }
   } catch {
     // Ignore
   }
-  return 'builtin:digital';
+  return 'LOUD_ALARM';
 }
 
-export function saveActiveRingtoneId(ringtoneId: string): void {
+export function saveSoundMode(mode: AlertSoundMode): void {
   try {
-    localStorage.setItem(ACTIVE_RINGTONE_KEY, ringtoneId);
+    localStorage.setItem(SOUND_MODE_KEY, mode);
+  } catch {
+    // Ignore
+  }
+}
+
+export function loadRingtoneId(): string {
+  try {
+    const saved = localStorage.getItem(RINGTONE_ID_KEY);
+    if (saved) {
+      if (saved.startsWith('custom:')) return saved;
+      if (DEFAULT_RINGTONES.some((r) => r.id === saved)) return saved;
+    }
+    const legacyMode = localStorage.getItem(SOUND_MODE_KEY);
+    if (legacyMode === 'GENTLE_CHIME') return 'GENTLE_CHIME';
+  } catch {
+    // Ignore
+  }
+  return 'LOUD_ALARM';
+}
+
+export function saveRingtoneId(ringtoneId: string): void {
+  try {
+    localStorage.setItem(RINGTONE_ID_KEY, ringtoneId);
+    const derivedMode: AlertSoundMode =
+      ringtoneId === 'GENTLE_CHIME' || ringtoneId === 'SOFT_ZEN'
+        ? 'GENTLE_CHIME'
+        : 'LOUD_ALARM';
+    localStorage.setItem(SOUND_MODE_KEY, derivedMode);
   } catch {
     // Ignore
   }
@@ -480,49 +547,6 @@ export function saveAlarmVolume(volume: number): void {
   } catch {
     // Ignore
   }
-}
-
-export function loadAlarmLoop(): boolean {
-  try {
-    const raw = localStorage.getItem(ALARM_LOOP_KEY);
-    if (raw === '0') return false;
-    if (raw === '1') return true;
-  } catch {
-    // Ignore
-  }
-  return true;
-}
-
-export function saveAlarmLoop(loop: boolean): void {
-  try {
-    localStorage.setItem(ALARM_LOOP_KEY, loop ? '1' : '0');
-  } catch {
-    // Ignore
-  }
-}
-
-export function loadEndTimeAlarmEnabled(): boolean {
-  try {
-    return localStorage.getItem(END_TIME_ALARM_KEY) === '1';
-  } catch {
-    return false;
-  }
-}
-
-export function saveEndTimeAlarmEnabled(enabled: boolean): void {
-  try {
-    localStorage.setItem(END_TIME_ALARM_KEY, enabled ? '1' : '0');
-  } catch {
-    // Ignore
-  }
-}
-
-export function isRowEndTimeAlarmActive(
-  row: ScheduleRow,
-  globalEndTimeAlarm: boolean
-): boolean {
-  if (!isValidTimeString(row.endTime)) return false;
-  return typeof row.endTimeAlarm === 'boolean' ? row.endTimeAlarm : globalEndTimeAlarm;
 }
 
 export function getAllStoredDays(): Record<string, ScheduleRow[]> {
@@ -734,10 +758,13 @@ export function importBackupFromJSON(
   let hasTemplate = false;
 
   if (
+    record.leadMinutes === 0 ||
     record.leadMinutes === 1 ||
     record.leadMinutes === 2 ||
     record.leadMinutes === 5 ||
-    record.leadMinutes === 10
+    record.leadMinutes === 10 ||
+    record.leadMinutes === 15 ||
+    record.leadMinutes === 30
   ) {
     saveLeadMinutes(record.leadMinutes);
   }

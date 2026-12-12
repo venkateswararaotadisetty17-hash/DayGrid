@@ -25,9 +25,7 @@ interface AnalyticsHeaderProps {
   totalRows: number;
   showFilterBar: boolean;
   onToggleFilterBar: () => void;
-  onOpenAlarmSettings: () => void;
-  onOpenSettings: () => void;
-  pushConnected?: boolean;
+  onOpenAlarmSettings: (tab?: 'ringtones' | 'schedule') => void;
   onOpenMonthlyOverview: () => void;
   onToggleTheme: () => void;
   onQuickAddRow: () => void;
@@ -48,8 +46,6 @@ export function AnalyticsHeader({
   showFilterBar,
   onToggleFilterBar,
   onOpenAlarmSettings,
-  onOpenSettings,
-  pushConnected = false,
   onOpenMonthlyOverview,
   onToggleTheme,
   onQuickAddRow,
@@ -132,16 +128,18 @@ export function AnalyticsHeader({
 
         {/* Right: 1m Notification Badge, Always-Visible Install App Pill, Routines Menu, Backup Menu, Dark/Light */}
         <div className="flex items-center gap-1 sm:gap-1.5 relative shrink-0">
-          {/* Alarm & Ringtone Settings Modal Button */}
+          {/* Alarm & Pre-Alarm Timer Settings Button */}
           <NotificationTimerButton
             enabled={notificationsEnabled}
             leadMinutes={leadMinutes}
-            onClick={onOpenAlarmSettings}
-            ariaLabel="Open alarm and ringtone settings"
+            onClick={() => onOpenAlarmSettings('schedule')}
+            ariaLabel="Open pre-alarm timer and alert settings"
             title={
               notificationsEnabled
-                ? `Alarm active (${leadMinutes}m before start) — click for ringtones & settings`
-                : 'Alarms paused — click for ringtones & settings'
+                ? leadMinutes > 0
+                  ? `Pre-alarm active (${leadMinutes}m before start) — click to adjust timer`
+                  : 'Alarm active (exact start time) — click to adjust timer'
+                : 'Alarms paused — click for timer & ringtone settings'
             }
           />
 
@@ -288,21 +286,15 @@ export function AnalyticsHeader({
             aria-label="Import JSON backup file"
           />
 
-          {/* Settings Gear Button (Push Diagnostics, Closed-App Test & App Reload) */}
+          {/* Settings Gear Button (Ringtones & Alarm Settings) */}
           <button
             type="button"
-            onClick={onOpenSettings}
-            aria-label="Open app settings and push diagnostics"
-            title="Settings, Push Status & App Refresh"
-            className="relative inline-flex items-center justify-center w-7 h-7 sm:w-9 sm:h-9 rounded-xl text-slate-600 dark:text-slate-300 hover:bg-slate-200/60 dark:hover:bg-slate-800 transition-colors duration-150 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600"
+            onClick={() => onOpenAlarmSettings('ringtones')}
+            aria-label="Open ringtones and alarm settings"
+            title="Ringtones & Alarm Settings"
+            className="inline-flex items-center justify-center w-7 h-7 sm:w-9 sm:h-9 rounded-xl text-slate-600 dark:text-slate-300 hover:bg-slate-200/60 dark:hover:bg-slate-800 transition-colors duration-150 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600"
           >
             <Settings className="w-[16px] h-[16px] sm:w-[18px] sm:h-[18px]" />
-            <span
-              aria-hidden="true"
-              className={`absolute top-1 right-1 sm:top-1.5 sm:right-1.5 w-2 h-2 rounded-full ring-2 ring-[#F8FAFC] dark:ring-[#0B0F17] ${
-                pushConnected ? 'bg-emerald-500' : 'bg-amber-500'
-              }`}
-            />
           </button>
 
           {/* Dark / Light Mode Toggle */}

@@ -21,7 +21,6 @@ import {
 import {
   formatAlarmLeadPreview,
   formatTime12h,
-  isRowEndTimeAlarmActive,
 } from '../utils/storage';
 import { ClockTimePickerModal } from './ClockTimePickerModal';
 
@@ -31,7 +30,6 @@ interface ScheduleGridProps {
   isFiltered: boolean;
   leadMinutes: LeadMinutesOption;
   alarmEnabled: boolean;
-  endTimeAlarmEnabled: boolean;
   highlightedRowId?: string | null;
   focusRowRequest: { rowId: string; col: EditableColumnKey; nonce: number } | null;
   onToggleDone: (rowId: string) => void;
@@ -61,7 +59,6 @@ export function ScheduleGrid({
   isFiltered,
   leadMinutes,
   alarmEnabled,
-  endTimeAlarmEnabled,
   highlightedRowId,
   focusRowRequest,
   onToggleDone,
@@ -256,7 +253,6 @@ export function ScheduleGrid({
               const alarmPreview = row.startTime
                 ? formatAlarmLeadPreview(row.startTime, leadMinutes)
                 : '';
-              const rowEndAlarmOn = isRowEndTimeAlarmActive(row, endTimeAlarmEnabled);
               const isHighlighted = highlightedRowId === row.id;
 
               return (
@@ -428,11 +424,6 @@ export function ScheduleGrid({
                           {row.endTime ? formatTime12h(row.endTime) : 'Set time'}
                         </span>
                       </span>
-                      {alarmEnabled && !row.done && rowEndAlarmOn && (
-                        <span className="font-mono-tabular text-[10px] text-emerald-700 dark:text-emerald-400 truncate mt-0.5">
-                          alarm {formatTime12h(row.endTime)}
-                        </span>
-                      )}
                     </button>
                   </div>
 
@@ -654,7 +645,9 @@ export function ScheduleGrid({
                       <td
                         title={
                           alarmPreview
-                            ? `Alarm triggers at ${alarmPreview} (${leadMinutes} min before start)`
+                            ? leadMinutes > 0
+                              ? `Pre-alarm at ${alarmPreview} (${leadMinutes} min before start)`
+                              : `Alarm triggers at ${alarmPreview}`
                             : 'Click to set start time'
                         }
                         className="h-[54px] p-0 border-r border-slate-200/65 dark:border-slate-800/70 focus-within:ring-2 focus-within:ring-inset focus-within:ring-blue-600/80 dark:focus-within:ring-blue-500/80 focus-within:bg-blue-50/35 dark:focus-within:bg-blue-950/25"
@@ -706,69 +699,52 @@ export function ScheduleGrid({
                         </button>
                       </td>
 
-                      {/* 4. END TIME (12-hour AM/PM button opening ClockTimePickerModal with optional End Alarm) */}
-                      {(() => {
-                        const rowEndAlarmOn = isRowEndTimeAlarmActive(
-                          row,
-                          endTimeAlarmEnabled
-                        );
-                        return (
-                          <td
-                            title={
-                              rowEndAlarmOn
-                                ? `End time alarm triggers at ${formatTime12h(row.endTime)}`
-                                : 'Click to set end time (optional alarm available)'
+                      {/* 4. END TIME (12-hour AM/PM button opening ClockTimePickerModal) */}
+                      <td
+                        title="Click to set end time"
+                        className="h-[54px] p-0 border-r border-slate-200/65 dark:border-slate-800/70 focus-within:ring-2 focus-within:ring-inset focus-within:ring-blue-600/80 dark:focus-within:ring-blue-500/80 focus-within:bg-blue-50/35 dark:focus-within:bg-blue-950/25"
+                      >
+                        <button
+                          ref={registerCell(row.id, 'endTime')}
+                          type="button"
+                          onClick={() =>
+                            setTimePickerTarget({ rowId: row.id, field: 'endTime' })
+                          }
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' || e.key === ' ') {
+                              e.preventDefault();
+                              setTimePickerTarget({ rowId: row.id, field: 'endTime' });
+                              return;
                             }
-                            className="h-[54px] p-0 border-r border-slate-200/65 dark:border-slate-800/70 focus-within:ring-2 focus-within:ring-inset focus-within:ring-blue-600/80 dark:focus-within:ring-blue-500/80 focus-within:bg-blue-50/35 dark:focus-within:bg-blue-950/25"
-                          >
-                            <button
-                              ref={registerCell(row.id, 'endTime')}
-                              type="button"
-                              onClick={() =>
-                                setTimePickerTarget({ rowId: row.id, field: 'endTime' })
-                              }
-                              onKeyDown={(e) => {
-                                if (e.key === 'Enter' || e.key === ' ') {
-                                  e.preventDefault();
-                                  setTimePickerTarget({ rowId: row.id, field: 'endTime' });
-                                  return;
-                                }
-                                handleCellKeyDown(e, rowIndex, 'endTime', row);
-                              }}
-                              aria-label={`End time for row ${rowIndex + 1}: ${
-                                row.endTime ? formatTime12h(row.endTime) : 'not set'
+                            handleCellKeyDown(e, rowIndex, 'endTime', row);
+                          }}
+                          aria-label={`End time for row ${rowIndex + 1}: ${
+                            row.endTime ? formatTime12h(row.endTime) : 'not set'
+                          }`}
+                          className="w-full h-[54px] px-3 flex flex-col justify-center text-left bg-transparent hover:bg-slate-50/80 dark:hover:bg-slate-800/40 focus:outline-none cursor-pointer"
+                        >
+                          <span className="flex items-center gap-1.5">
+                            <Clock
+                              className={`w-3.5 h-3.5 shrink-0 transition-opacity ${
+                                row.done
+                                  ? 'text-blue-400/50 dark:text-blue-400/35'
+                                  : 'text-[#2563EB]/80 dark:text-blue-400/85'
                               }`}
-                              className="w-full h-[54px] px-3 flex flex-col justify-center text-left bg-transparent hover:bg-slate-50/80 dark:hover:bg-slate-800/40 focus:outline-none cursor-pointer"
+                            />
+                            <span
+                              className={`font-mono-tabular text-[13px] leading-tight whitespace-nowrap ${
+                                !row.endTime
+                                  ? 'text-slate-400 dark:text-slate-500'
+                                  : row.done
+                                    ? 'line-through text-slate-400 dark:text-slate-500'
+                                    : 'text-slate-700 dark:text-slate-300'
+                              }`}
                             >
-                              <span className="flex items-center gap-1.5">
-                                <Clock
-                                  className={`w-3.5 h-3.5 shrink-0 transition-opacity ${
-                                    row.done
-                                      ? 'text-blue-400/50 dark:text-blue-400/35'
-                                      : 'text-[#2563EB]/80 dark:text-blue-400/85'
-                                  }`}
-                                />
-                                <span
-                                  className={`font-mono-tabular text-[13px] leading-tight whitespace-nowrap ${
-                                    !row.endTime
-                                      ? 'text-slate-400 dark:text-slate-500'
-                                      : row.done
-                                        ? 'line-through text-slate-400 dark:text-slate-500'
-                                        : 'text-slate-700 dark:text-slate-300'
-                                  }`}
-                                >
-                                  {row.endTime ? formatTime12h(row.endTime) : '--:-- --'}
-                                </span>
-                              </span>
-                              {alarmEnabled && !row.done && rowEndAlarmOn && (
-                                <span className="pl-5 font-mono-tabular text-[10px] leading-tight text-emerald-700/85 dark:text-emerald-400/80 truncate">
-                                  alarm {formatTime12h(row.endTime)}
-                                </span>
-                              )}
-                            </button>
-                          </td>
-                        );
-                      })()}
+                              {row.endTime ? formatTime12h(row.endTime) : '--:-- --'}
+                            </span>
+                          </span>
+                        </button>
+                      </td>
 
                       {/* 5. CATEGORY */}
                       <td className="h-[54px] px-2.5 border-r border-slate-200/65 dark:border-slate-800/70 focus-within:ring-2 focus-within:ring-inset focus-within:ring-blue-600/80 dark:focus-within:ring-blue-500/80 focus-within:bg-blue-50/35 dark:focus-within:bg-blue-950/25">
@@ -938,7 +914,9 @@ export function ScheduleGrid({
                 <span>Add Row</span>
               </span>
               <span className="hidden sm:inline font-mono-tabular text-[11px] text-slate-400 dark:text-slate-500">
-                Alarm {leadMinutes}m before start · Alt+N
+                {leadMinutes > 0
+                  ? `Pre-alarm ${leadMinutes}m before start · Alt+N`
+                  : 'Alarm at exact start · Alt+N'}
               </span>
             </button>
           </div>
@@ -951,11 +929,6 @@ export function ScheduleGrid({
           ? rows.find((r) => r.id === timePickerTarget.rowId)
           : null;
         const isEndField = timePickerTarget?.field === 'endTime';
-        const endAlarmChecked = activeRow
-          ? typeof activeRow.endTimeAlarm === 'boolean'
-            ? activeRow.endTimeAlarm
-            : endTimeAlarmEnabled
-          : endTimeAlarmEnabled;
 
         return (
           <ClockTimePickerModal
@@ -966,23 +939,16 @@ export function ScheduleGrid({
                 ? activeRow[timePickerTarget.field]
                 : ''
             }
-            showAlarmOption={isEndField}
-            alarmOptionChecked={endAlarmChecked}
+            showAlarmOption={false}
             onClose={() => setTimePickerTarget(null)}
-            onSet={(nextHHMM, alarmToggleValue) => {
+            onSet={(nextHHMM) => {
               if (timePickerTarget) {
                 onUpdateCell(timePickerTarget.rowId, timePickerTarget.field, nextHHMM);
-                if (isEndField && typeof alarmToggleValue === 'boolean') {
-                  onUpdateCell(timePickerTarget.rowId, 'endTimeAlarm', alarmToggleValue);
-                }
               }
             }}
             onClear={() => {
               if (timePickerTarget) {
                 onUpdateCell(timePickerTarget.rowId, timePickerTarget.field, '');
-                if (isEndField) {
-                  onUpdateCell(timePickerTarget.rowId, 'endTimeAlarm', false);
-                }
               }
             }}
           />

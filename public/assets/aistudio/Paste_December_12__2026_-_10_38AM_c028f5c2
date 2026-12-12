@@ -1,0 +1,1698 @@
+app/src/main/java/com/example/notifications/TaskAlarmScheduler.kt
+Kotlin
+package com.example.notifications
+
+import android.app.AlarmManager
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
+import android.os.Build
+import com.example.data.local.DayGridDatabase
+import com.example.data.local.UserPreferencesRepository
+import com.example.data.local.toDomain
+import com.example.model.DayDate
+import com.example.model.ReminderMath
+import com.example.model.ScheduleRow
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withContext
+
+/**
+ * Synchronizes DayGrid's Room schedule rows with Android's OS-level AlarmManager so
+ * advance alarms fire even when the app is minimized, swiped away, or the device reboots.
+ */
+class TaskAlarmScheduler(private val context: Context) {
+
+    private val appContext = context.applicationContext
+    private val alarmManager = appContext.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+    private val trackingPrefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+    fun canScheduleExactAlarms(): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            alarmManager.canScheduleExactAlarms()
+        } else {
+            true
+        }
+    }
+
+    suspend fun resyncAllUpcomingAlarms() = withContext(Dispatchers.IO) {
+        val userPrefs = UserPreferencesRepository(appContext)
+        val enabled = userPrefs.notificationsEnabled.first()
+        val leadMinutes = userPrefs.alertLeadMinutes.first()
+
+        cancelPreviouslyScheduledAlarms()
+
+        if (!enabled) return@withContext
+
+        val dao = DayGridDatabase.getInstance(appContext).scheduleDao()
+        val today = DayDate.today()
+        val upcoming = dao.getUpcomingScheduledRows(today.key).map { it.toDomain() }
+        val nowMillis = System.currentTimeMillis()
+        val newScheduledIds = mutableSetOf<String>()
+
+        upcoming.forEach { row ->
+            val taskDate = DayDate.parseOrNull(row.dateKey) ?: return@forEach
+            val triggerAtMillis = ReminderMath.computeTriggerEpochMillis(
+                taskDate = taskDate,
+                startTime = row.startTime,
+                leadMinutes = leadMinutes
+            ) ?: return@forEach
+
+            if (triggerAtMillis > nowMillis) {
+                scheduleRowAlarm(row, triggerAtMillis)
+                newScheduledIds.add(row.id.toString())
+            }
+        }
+
+        trackingPrefs.edit().putStringSet(KEY_SCHEDULED_ROW_IDS, newScheduledIds).apply()
+    }
+
+    fun cancelAlarmForRow(rowId: Long) {
+        val pendingIntent = buildAlarmPendingIntent(rowId, createIfMissing = false)
+        if (pendingIntent != null) {
+            runCatching { alarmManager.cancel(pendingIntent) }
+            pendingIntent.cancel()
+        }
+        val existing = trackingPrefs.getStringSet(KEY_SCHEDULED_ROW_IDS, emptySet())
+            ?.toMutableSet() ?: mutableSetOf()
+        if (existing.remove(rowId.toString())) {
+            trackingPrefs.edit().putStringSet(KEY_SCHEDULED_ROW_IDS, existing).apply()
+        }
+    }
+
+    private fun cancelPreviouslyScheduledAlarms() {
+        val existing = trackingPrefs.getStringSet(KEY_SCHEDULED_ROW_IDS, emptySet()).orEmpty()
+        existing.forEach { rawId ->
+            val rowId = rawId.toLongOrNull() ?: return@forEach
+            val pendingIntent = buildAlarmPendingIntent(rowId, createIfMissing = false)
+            if (pendingIntent != null) {
+                runCatching { alarmManager.cancel(pendingIntent) }
+                pendingIntent.cancel()
+            }
+        }
+        trackingPrefs.edit().remove(KEY_SCHEDULED_ROW_IDS).apply()
+    }
+
+    private fun scheduleRowAlarm(row: ScheduleRow, triggerAtMillis: Long) {
+        val pendingIntent = buildAlarmPendingIntent(row.id, createIfMissing = true) ?: return
+        runCatching {
+            if (canScheduleExactAlarms()) {
+                alarmManager.setExactAndAllowWhileIdle(
+                    AlarmManager.RTC_WAKEUP,
+                    triggerAtMillis,
+                    pendingIntent
+                )
+            } else {
+                alarmManager.setAndAllowWhileIdle(
+                    AlarmManager.RTC_WAKEUP,
+                    triggerAtMillis,
+                    pendingIntent
+                )
+            }
+        }
+    }
+
+    private fun buildAlarmPendingIntent(rowId: Long, createIfMissing: Boolean): PendingIntent? {
+        val intent = Intent(appContext, TaskAlarmReceiver::class.java).apply {
+            action = TaskAlarmReceiver.ACTION_FIRE_ALARM
+            putExtra(TaskAlarmReceiver.EXTRA_ROW_ID, rowId)
+        }
+        val flags = if (createIfMissing) {
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        } else {
+            PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE
+        }
+        return PendingIntent.getBroadcast(
+            appContext,
+            requestCodeFor(rowId),
+            intent,
+            flags
+        )
+    }
+
+    companion object {
+        private const val PREFS_NAME = "daygrid_alarm_tracker"
+        private const val KEY_SCHEDULED_ROW_IDS = "scheduled_row_ids"
+
+        private fun requestCodeFor(rowId: Long): Int = (rowId and 0x7FFFFFFFL).toInt()
+    }
+}
+app/src/main/java/com/example/notifications/TaskReminderNotifier.kt
+Kotlin
+package com.example.notifications
+
+import android.Manifest
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.media.AudioAttributes
+import android.media.AudioFormat
+import android.media.AudioTrack
+import android.media.RingtoneManager
+import android.os.Build
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
+import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.ContextCompat
+import com.example.MainActivity
+import com.example.R
+import com.example.model.AlertSoundMode
+import com.example.model.TaskReminderAlert
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlin.math.PI
+import kotlin.math.exp
+import kotlin.math.min
+import kotlin.math.sin
+import kotlin.math.tanh
+
+/**
+ * Offline reminder dispatcher supporting both:
+ * 1) Loud Digital Alarm mode (Android USAGE_ALARM stream + rhythmic vibration + TYPE_ALARM channel)
+ * 2) Gentle Chime mode (soft synthesized two-note C6->E6 chime + gentle notification channel)
+ */
+class TaskReminderNotifier(private val context: Context) {
+
+    @Volatile
+    private var activeTrack: AudioTrack? = null
+    private var alarmLoopJob: Job? = null
+
+    init {
+        ensureNotificationChannels()
+    }
+
+    private fun ensureNotificationChannels() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+
+            val alarmUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
+                ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+            val alarmAttrs = AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_ALARM)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                .build()
+
+            val loudChannel = NotificationChannel(
+                CHANNEL_LOUD_ALARM,
+                context.getString(R.string.notif_channel_loud_name),
+                NotificationManager.IMPORTANCE_HIGH
+            ).apply {
+                description = context.getString(R.string.notif_channel_loud_desc)
+                setSound(alarmUri, alarmAttrs)
+                enableVibration(true)
+                vibrationPattern = VIBRATION_PATTERN
+            }
+
+            val gentleChannel = NotificationChannel(
+                CHANNEL_GENTLE_CHIME,
+                context.getString(R.string.notif_channel_gentle_name),
+                NotificationManager.IMPORTANCE_HIGH
+            ).apply {
+                description = context.getString(R.string.notif_channel_gentle_desc)
+                enableVibration(false)
+            }
+
+            manager.createNotificationChannel(loudChannel)
+            manager.createNotificationChannel(gentleChannel)
+        }
+    }
+
+    fun hasSystemNotificationPermission(): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+        } else {
+            true
+        }
+    }
+
+    fun buildAlarmNotification(
+        alert: TaskReminderAlert,
+        includeStopAction: Boolean
+    ): Notification {
+        val launchIntent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_NEW_TASK
+        }
+        val contentPendingIntent = PendingIntent.getActivity(
+            context,
+            alert.alertKey.hashCode(),
+            launchIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val stopIntent = Intent(context, TaskAlarmReceiver::class.java).apply {
+            action = TaskAlarmReceiver.ACTION_STOP_ALARM
+            putExtra(TaskAlarmReceiver.EXTRA_NOTIF_ID, notificationIdFor(alert))
+        }
+        val stopPendingIntent = PendingIntent.getBroadcast(
+            context,
+            (alert.alertKey.hashCode() * 31) + 1,
+            stopIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val title = context.getString(
+            R.string.notif_upcoming_title,
+            alert.leadMinutes,
+            alert.startTime,
+            alert.taskTitle.ifBlank { context.getString(R.string.notif_untitled_task) }
+        )
+        val body = if (alert.reason.isNotBlank()) {
+            context.getString(R.string.notif_upcoming_body_with_reason, alert.reason)
+        } else {
+            context.getString(R.string.notif_upcoming_body_default, alert.leadMinutes)
+        }
+
+        val isLoud = alert.soundMode == AlertSoundMode.LOUD_ALARM
+        val builder = NotificationCompat.Builder(
+            context,
+            if (isLoud) CHANNEL_LOUD_ALARM else CHANNEL_GENTLE_CHIME
+        )
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentTitle(title)
+            .setContentText(body)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+            .setPriority(if (isLoud) NotificationCompat.PRIORITY_MAX else NotificationCompat.PRIORITY_HIGH)
+            .setCategory(if (isLoud) NotificationCompat.CATEGORY_ALARM else NotificationCompat.CATEGORY_REMINDER)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setAutoCancel(!includeStopAction)
+            .setOngoing(includeStopAction)
+            .setContentIntent(contentPendingIntent)
+
+        if (includeStopAction) {
+            builder.addAction(
+                0,
+                context.getString(R.string.action_stop_alarm),
+                stopPendingIntent
+            )
+        }
+
+        if (alert.rowId > 0L) {
+            val markDoneIntent = Intent(context, TaskAlarmReceiver::class.java).apply {
+                action = TaskAlarmReceiver.ACTION_MARK_DONE
+                putExtra(TaskAlarmReceiver.EXTRA_ROW_ID, alert.rowId)
+                putExtra(TaskAlarmReceiver.EXTRA_NOTIF_ID, notificationIdFor(alert))
+            }
+            val markDonePendingIntent = PendingIntent.getBroadcast(
+                context,
+                (alert.alertKey.hashCode() * 31) + 2,
+                markDoneIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            builder.addAction(
+                0,
+                context.getString(R.string.action_mark_done),
+                markDonePendingIntent
+            )
+        }
+
+        return builder.build()
+    }
+
+    fun showNativeNotification(alert: TaskReminderAlert, includeStopAction: Boolean = false) {
+        if (!hasSystemNotificationPermission()) return
+        val notification = buildAlarmNotification(alert, includeStopAction = includeStopAction)
+        runCatching {
+            NotificationManagerCompat.from(context).notify(notificationIdFor(alert), notification)
+        }
+    }
+
+    fun cancelNotification(notifId: Int) {
+        runCatching {
+            NotificationManagerCompat.from(context).cancel(notifId)
+        }
+    }
+
+    fun startLoudAlarm(
+        scope: CoroutineScope,
+        onFinished: () -> Unit
+    ) {
+        stopAudioAndVibration()
+
+        alarmLoopJob = scope.launch(Dispatchers.Default) {
+            try {
+                startVibrationLoop()
+                val cyclePcm = synthesizeDigitalAlarmCyclePcm()
+                val audioAttributes = AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_ALARM)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                    .build()
+
+                val audioFormat = AudioFormat.Builder()
+                    .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                    .setSampleRate(SAMPLE_RATE)
+                    .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                    .build()
+
+                val track = AudioTrack.Builder()
+                    .setAudioAttributes(audioAttributes)
+                    .setAudioFormat(audioFormat)
+                    .setBufferSizeInBytes(cyclePcm.size * 2)
+                    .setTransferMode(AudioTrack.MODE_STATIC)
+                    .build()
+
+                activeTrack = track
+                track.write(cyclePcm, 0, cyclePcm.size)
+                track.setLoopPoints(0, cyclePcm.size, -1)
+                track.setVolume(AudioTrack.getMaxVolume())
+                track.play()
+
+                val startTimeMs = System.currentTimeMillis()
+                while (isActive && System.currentTimeMillis() - startTimeMs < AUTO_STOP_DURATION_MS) {
+                    delay(200L)
+                }
+            } catch (_: Throwable) {
+                // Gracefully ignore missing audio hardware.
+            } finally {
+                releaseAudioAndVibration()
+                withContext(Dispatchers.Main) {
+                    onFinished()
+                }
+            }
+        }
+    }
+
+    fun playGentleChime(
+        scope: CoroutineScope,
+        onFinished: () -> Unit = {}
+    ) {
+        stopAudioAndVibration()
+
+        alarmLoopJob = scope.launch(Dispatchers.Default) {
+            try {
+                val pcm = synthesizeGentleChimePcm()
+                val audioAttributes = AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_NOTIFICATION_EVENT)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                    .build()
+
+                val audioFormat = AudioFormat.Builder()
+                    .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                    .setSampleRate(SAMPLE_RATE)
+                    .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                    .build()
+
+                val track = AudioTrack.Builder()
+                    .setAudioAttributes(audioAttributes)
+                    .setAudioFormat(audioFormat)
+                    .setBufferSizeInBytes(pcm.size * 2)
+                    .setTransferMode(AudioTrack.MODE_STATIC)
+                    .build()
+
+                activeTrack = track
+                track.write(pcm, 0, pcm.size)
+                track.play()
+                delay(680L)
+            } catch (_: Throwable) {
+                // Gracefully ignore missing audio hardware.
+            } finally {
+                releaseAudioAndVibration()
+                withContext(Dispatchers.Main) {
+                    onFinished()
+                }
+            }
+        }
+    }
+
+    fun stopAudioAndVibration() {
+        alarmLoopJob?.cancel()
+        alarmLoopJob = null
+        releaseAudioAndVibration()
+    }
+
+    private fun releaseAudioAndVibration() {
+        val track = activeTrack
+        activeTrack = null
+        if (track != null) {
+            runCatching { track.pause() }
+            runCatching { track.flush() }
+            runCatching { track.stop() }
+            runCatching { track.release() }
+        }
+        stopVibration()
+    }
+
+    private fun getVibrator(): Vibrator? {
+        return runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val manager = context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager
+                manager?.defaultVibrator
+            } else {
+                @Suppress("DEPRECATION")
+                context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+            }
+        }.getOrNull()
+    }
+
+    private fun startVibrationLoop() {
+        val vibrator = getVibrator() ?: return
+        if (!vibrator.hasVibrator()) return
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                vibrator.vibrate(VibrationEffect.createWaveform(VIBRATION_PATTERN, 0))
+            } else {
+                @Suppress("DEPRECATION")
+                vibrator.vibrate(VIBRATION_PATTERN, 0)
+            }
+        }
+    }
+
+    private fun stopVibration() {
+        val vibrator = getVibrator() ?: return
+        runCatching { vibrator.cancel() }
+    }
+
+    private fun synthesizeDigitalAlarmCyclePcm(): ShortArray {
+        val totalSamples = (SAMPLE_RATE * 1.20).toInt()
+        val pcm = ShortArray(totalSamples)
+        val pulseStarts = doubleArrayOf(0.00, 0.17, 0.34, 0.51)
+        val pulseLength = 0.115
+
+        for (i in 0 until totalSamples) {
+            val t = i.toDouble() / SAMPLE_RATE
+            var sampleValue = 0.0
+            for (start in pulseStarts) {
+                val local = t - start
+                if (local in 0.0..pulseLength) {
+                    val attack = min(1.0, local / 0.004)
+                    val release = min(1.0, (pulseLength - local) / 0.006)
+                    val env = attack * release
+
+                    val fundamental = sin(2.0 * PI * 880.0 * t)
+                    val harmonic2 = 0.65 * sin(2.0 * PI * 1760.0 * t)
+                    val harmonic3 = 0.45 * sin(2.0 * PI * 2640.0 * t)
+                    sampleValue = tanh((fundamental + harmonic2 + harmonic3) * 1.45) * env
+                    break
+                }
+            }
+            pcm[i] = (sampleValue * Short.MAX_VALUE * 0.94).toInt().coerceIn(
+                Short.MIN_VALUE.toInt(),
+                Short.MAX_VALUE.toInt()
+            ).toShort()
+        }
+        return pcm
+    }
+
+    private fun synthesizeGentleChimePcm(): ShortArray {
+        val totalSamples = (SAMPLE_RATE * 0.60).toInt()
+        val pcm = ShortArray(totalSamples)
+        val noteSplit = (SAMPLE_RATE * 0.16).toInt()
+
+        for (i in 0 until totalSamples) {
+            val t = i.toDouble() / SAMPLE_RATE
+            val env1 = min(1.0, t / 0.012) * exp(-t * 7.5)
+            val tone1 = (sin(2.0 * PI * 1046.5 * t) + 0.25 * sin(2.0 * PI * 2093.0 * t)) * env1
+
+            val tone2 = if (i >= noteSplit) {
+                val t2 = (i - noteSplit).toDouble() / SAMPLE_RATE
+                val env2 = min(1.0, t2 / 0.015) * exp(-t2 * 6.0)
+                (sin(2.0 * PI * 1318.5 * t2) + 0.2 * sin(2.0 * PI * 2637.0 * t2)) * env2
+            } else {
+                0.0
+            }
+
+            val mixed = ((tone1 * 0.42) + (tone2 * 0.46)).coerceIn(-0.95, 0.95)
+            pcm[i] = (mixed * Short.MAX_VALUE * 0.55).toInt().toShort()
+        }
+        return pcm
+    }
+
+    companion object {
+        const val CHANNEL_LOUD_ALARM = "daygrid_loud_alarms"
+        const val CHANNEL_GENTLE_CHIME = "daygrid_gentle_chimes"
+        private const val SAMPLE_RATE = 44100
+        private const val AUTO_STOP_DURATION_MS = 30_000L
+        private val VIBRATION_PATTERN = longArrayOf(0L, 420L, 220L, 420L, 440L)
+
+        fun notificationIdFor(alert: TaskReminderAlert): Int {
+            val base = alert.alertKey.hashCode()
+            return if (base == 0) 9001 else base
+        }
+    }
+}
+Give me only the complete code for the 2 files that handle notifications and alarms in this project (for example, the service worker / notification file and the alarm sound / timer utility file). Do not explain anything—just output those 2 complete files with their exact file names so I can copy them directly.
+Gemini 4 Neon
+Ran for 30s
+app/src/main/java/com/example/notifications/TaskAlarmScheduler.kt
+Kotlin
+package com.example.notifications
+
+import android.app.AlarmManager
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
+import android.os.Build
+import com.example.data.local.DayGridDatabase
+import com.example.data.local.UserPreferencesRepository
+import com.example.data.local.toDomain
+import com.example.model.DayDate
+import com.example.model.ReminderMath
+import com.example.model.ScheduleRow
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withContext
+
+/**
+ * Synchronizes DayGrid's Room schedule rows with Android's OS-level AlarmManager so
+ * advance alarms fire even when the app is minimized, swiped away, or the device reboots.
+ */
+class TaskAlarmScheduler(private val context: Context) {
+
+    private val appContext = context.applicationContext
+    private val alarmManager = appContext.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+    private val trackingPrefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+    fun canScheduleExactAlarms(): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            alarmManager.canScheduleExactAlarms()
+        } else {
+            true
+        }
+    }
+
+    suspend fun resyncAllUpcomingAlarms() = withContext(Dispatchers.IO) {
+        val userPrefs = UserPreferencesRepository(appContext)
+        val enabled = userPrefs.notificationsEnabled.first()
+        val leadMinutes = userPrefs.alertLeadMinutes.first()
+
+        cancelPreviouslyScheduledAlarms()
+
+        if (!enabled) return@withContext
+
+        val dao = DayGridDatabase.getInstance(appContext).scheduleDao()
+        val today = DayDate.today()
+        val upcoming = dao.getUpcomingScheduledRows(today.key).map { it.toDomain() }
+        val nowMillis = System.currentTimeMillis()
+        val newScheduledIds = mutableSetOf<String>()
+
+        upcoming.forEach { row ->
+            val taskDate = DayDate.parseOrNull(row.dateKey) ?: return@forEach
+            val triggerAtMillis = ReminderMath.computeTriggerEpochMillis(
+                taskDate = taskDate,
+                startTime = row.startTime,
+                leadMinutes = leadMinutes
+            ) ?: return@forEach
+
+            if (triggerAtMillis > nowMillis) {
+                scheduleRowAlarm(row, triggerAtMillis)
+                newScheduledIds.add(row.id.toString())
+            }
+        }
+
+        trackingPrefs.edit().putStringSet(KEY_SCHEDULED_ROW_IDS, newScheduledIds).apply()
+    }
+
+    fun cancelAlarmForRow(rowId: Long) {
+        val pendingIntent = buildAlarmPendingIntent(rowId, createIfMissing = false)
+        if (pendingIntent != null) {
+            runCatching { alarmManager.cancel(pendingIntent) }
+            pendingIntent.cancel()
+        }
+        val existing = trackingPrefs.getStringSet(KEY_SCHEDULED_ROW_IDS, emptySet())
+            ?.toMutableSet() ?: mutableSetOf()
+        if (existing.remove(rowId.toString())) {
+            trackingPrefs.edit().putStringSet(KEY_SCHEDULED_ROW_IDS, existing).apply()
+        }
+    }
+
+    private fun cancelPreviouslyScheduledAlarms() {
+        val existing = trackingPrefs.getStringSet(KEY_SCHEDULED_ROW_IDS, emptySet()).orEmpty()
+        existing.forEach { rawId ->
+            val rowId = rawId.toLongOrNull() ?: return@forEach
+            val pendingIntent = buildAlarmPendingIntent(rowId, createIfMissing = false)
+            if (pendingIntent != null) {
+                runCatching { alarmManager.cancel(pendingIntent) }
+                pendingIntent.cancel()
+            }
+        }
+        trackingPrefs.edit().remove(KEY_SCHEDULED_ROW_IDS).apply()
+    }
+
+    private fun scheduleRowAlarm(row: ScheduleRow, triggerAtMillis: Long) {
+        val pendingIntent = buildAlarmPendingIntent(row.id, createIfMissing = true) ?: return
+        runCatching {
+            if (canScheduleExactAlarms()) {
+                alarmManager.setExactAndAllowWhileIdle(
+                    AlarmManager.RTC_WAKEUP,
+                    triggerAtMillis,
+                    pendingIntent
+                )
+            } else {
+                alarmManager.setAndAllowWhileIdle(
+                    AlarmManager.RTC_WAKEUP,
+                    triggerAtMillis,
+                    pendingIntent
+                )
+            }
+        }
+    }
+
+    private fun buildAlarmPendingIntent(rowId: Long, createIfMissing: Boolean): PendingIntent? {
+        val intent = Intent(appContext, TaskAlarmReceiver::class.java).apply {
+            action = TaskAlarmReceiver.ACTION_FIRE_ALARM
+            putExtra(TaskAlarmReceiver.EXTRA_ROW_ID, rowId)
+        }
+        val flags = if (createIfMissing) {
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        } else {
+            PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE
+        }
+        return PendingIntent.getBroadcast(
+            appContext,
+            requestCodeFor(rowId),
+            intent,
+            flags
+        )
+    }
+
+    companion object {
+        private const val PREFS_NAME = "daygrid_alarm_tracker"
+        private const val KEY_SCHEDULED_ROW_IDS = "scheduled_row_ids"
+
+        private fun requestCodeFor(rowId: Long): Int = (rowId and 0x7FFFFFFFL).toInt()
+    }
+}
+app/src/main/java/com/example/notifications/TaskReminderNotifier.kt
+Kotlin
+package com.example.notifications
+
+import android.Manifest
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.media.AudioAttributes
+import android.media.AudioFormat
+import android.media.AudioTrack
+import android.media.RingtoneManager
+import android.os.Build
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
+import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.ContextCompat
+import com.example.MainActivity
+import com.example.R
+import com.example.model.AlertSoundMode
+import com.example.model.TaskReminderAlert
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlin.math.PI
+import kotlin.math.exp
+import kotlin.math.min
+import kotlin.math.sin
+import kotlin.math.tanh
+
+/**
+ * Offline reminder dispatcher supporting both:
+ * 1) Loud Digital Alarm mode (Android USAGE_ALARM stream + rhythmic vibration + TYPE_ALARM channel)
+ * 2) Gentle Chime mode (soft synthesized two-note C6->E6 chime + gentle notification channel)
+ */
+class TaskReminderNotifier(private val context: Context) {
+
+    @Volatile
+    private var activeTrack: AudioTrack? = null
+    private var alarmLoopJob: Job? = null
+
+    init {
+        ensureNotificationChannels()
+    }
+
+    private fun ensureNotificationChannels() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+
+            val alarmUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
+                ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+            val alarmAttrs = AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_ALARM)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                .build()
+
+            val loudChannel = NotificationChannel(
+                CHANNEL_LOUD_ALARM,
+                context.getString(R.string.notif_channel_loud_name),
+                NotificationManager.IMPORTANCE_HIGH
+            ).apply {
+                description = context.getString(R.string.notif_channel_loud_desc)
+                setSound(alarmUri, alarmAttrs)
+                enableVibration(true)
+                vibrationPattern = VIBRATION_PATTERN
+            }
+
+            val gentleChannel = NotificationChannel(
+                CHANNEL_GENTLE_CHIME,
+                context.getString(R.string.notif_channel_gentle_name),
+                NotificationManager.IMPORTANCE_HIGH
+            ).apply {
+                description = context.getString(R.string.notif_channel_gentle_desc)
+                enableVibration(false)
+            }
+
+            manager.createNotificationChannel(loudChannel)
+            manager.createNotificationChannel(gentleChannel)
+        }
+    }
+
+    fun hasSystemNotificationPermission(): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+        } else {
+            true
+        }
+    }
+
+    fun buildAlarmNotification(
+        alert: TaskReminderAlert,
+        includeStopAction: Boolean
+    ): Notification {
+        val launchIntent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_NEW_TASK
+        }
+        val contentPendingIntent = PendingIntent.getActivity(
+            context,
+            alert.alertKey.hashCode(),
+            launchIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val stopIntent = Intent(context, TaskAlarmReceiver::class.java).apply {
+            action = TaskAlarmReceiver.ACTION_STOP_ALARM
+            putExtra(TaskAlarmReceiver.EXTRA_NOTIF_ID, notificationIdFor(alert))
+        }
+        val stopPendingIntent = PendingIntent.getBroadcast(
+            context,
+            (alert.alertKey.hashCode() * 31) + 1,
+            stopIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val title = context.getString(
+            R.string.notif_upcoming_title,
+            alert.leadMinutes,
+            alert.startTime,
+            alert.taskTitle.ifBlank { context.getString(R.string.notif_untitled_task) }
+        )
+        val body = if (alert.reason.isNotBlank()) {
+            context.getString(R.string.notif_upcoming_body_with_reason, alert.reason)
+        } else {
+            context.getString(R.string.notif_upcoming_body_default, alert.leadMinutes)
+        }
+
+        val isLoud = alert.soundMode == AlertSoundMode.LOUD_ALARM
+        val builder = NotificationCompat.Builder(
+            context,
+            if (isLoud) CHANNEL_LOUD_ALARM else CHANNEL_GENTLE_CHIME
+        )
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentTitle(title)
+            .setContentText(body)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+            .setPriority(if (isLoud) NotificationCompat.PRIORITY_MAX else NotificationCompat.PRIORITY_HIGH)
+            .setCategory(if (isLoud) NotificationCompat.CATEGORY_ALARM else NotificationCompat.CATEGORY_REMINDER)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setAutoCancel(!includeStopAction)
+            .setOngoing(includeStopAction)
+            .setContentIntent(contentPendingIntent)
+
+        if (includeStopAction) {
+            builder.addAction(
+                0,
+                context.getString(R.string.action_stop_alarm),
+                stopPendingIntent
+            )
+        }
+
+        if (alert.rowId > 0L) {
+            val markDoneIntent = Intent(context, TaskAlarmReceiver::class.java).apply {
+                action = TaskAlarmReceiver.ACTION_MARK_DONE
+                putExtra(TaskAlarmReceiver.EXTRA_ROW_ID, alert.rowId)
+                putExtra(TaskAlarmReceiver.EXTRA_NOTIF_ID, notificationIdFor(alert))
+            }
+            val markDonePendingIntent = PendingIntent.getBroadcast(
+                context,
+                (alert.alertKey.hashCode() * 31) + 2,
+                markDoneIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            builder.addAction(
+                0,
+                context.getString(R.string.action_mark_done),
+                markDonePendingIntent
+            )
+        }
+
+        return builder.build()
+    }
+
+    fun showNativeNotification(alert: TaskReminderAlert, includeStopAction: Boolean = false) {
+        if (!hasSystemNotificationPermission()) return
+        val notification = buildAlarmNotification(alert, includeStopAction = includeStopAction)
+        runCatching {
+            NotificationManagerCompat.from(context).notify(notificationIdFor(alert), notification)
+        }
+    }
+
+    fun cancelNotification(notifId: Int) {
+        runCatching {
+            NotificationManagerCompat.from(context).cancel(notifId)
+        }
+    }
+
+    fun startLoudAlarm(
+        scope: CoroutineScope,
+        onFinished: () -> Unit
+    ) {
+        stopAudioAndVibration()
+
+        alarmLoopJob = scope.launch(Dispatchers.Default) {
+            try {
+                startVibrationLoop()
+                val cyclePcm = synthesizeDigitalAlarmCyclePcm()
+                val audioAttributes = AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_ALARM)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                    .build()
+
+                val audioFormat = AudioFormat.Builder()
+                    .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                    .setSampleRate(SAMPLE_RATE)
+                    .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                    .build()
+
+                val track = AudioTrack.Builder()
+                    .setAudioAttributes(audioAttributes)
+                    .setAudioFormat(audioFormat)
+                    .setBufferSizeInBytes(cyclePcm.size * 2)
+                    .setTransferMode(AudioTrack.MODE_STATIC)
+                    .build()
+
+                activeTrack = track
+                track.write(cyclePcm, 0, cyclePcm.size)
+                track.setLoopPoints(0, cyclePcm.size, -1)
+                track.setVolume(AudioTrack.getMaxVolume())
+                track.play()
+
+                val startTimeMs = System.currentTimeMillis()
+                while (isActive && System.currentTimeMillis() - startTimeMs < AUTO_STOP_DURATION_MS) {
+                    delay(200L)
+                }
+            } catch (_: Throwable) {
+                // Gracefully ignore missing audio hardware.
+            } finally {
+                releaseAudioAndVibration()
+                withContext(Dispatchers.Main) {
+                    onFinished()
+                }
+            }
+        }
+    }
+
+    fun playGentleChime(
+        scope: CoroutineScope,
+        onFinished: () -> Unit = {}
+    ) {
+        stopAudioAndVibration()
+
+        alarmLoopJob = scope.launch(Dispatchers.Default) {
+            try {
+                val pcm = synthesizeGentleChimePcm()
+                val audioAttributes = AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_NOTIFICATION_EVENT)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                    .build()
+
+                val audioFormat = AudioFormat.Builder()
+                    .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                    .setSampleRate(SAMPLE_RATE)
+                    .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                    .build()
+
+                val track = AudioTrack.Builder()
+                    .setAudioAttributes(audioAttributes)
+                    .setAudioFormat(audioFormat)
+                    .setBufferSizeInBytes(pcm.size * 2)
+                    .setTransferMode(AudioTrack.MODE_STATIC)
+                    .build()
+
+                activeTrack = track
+                track.write(pcm, 0, pcm.size)
+                track.play()
+                delay(680L)
+            } catch (_: Throwable) {
+                // Gracefully ignore missing audio hardware.
+            } finally {
+                releaseAudioAndVibration()
+                withContext(Dispatchers.Main) {
+                    onFinished()
+                }
+            }
+        }
+    }
+
+    fun stopAudioAndVibration() {
+        alarmLoopJob?.cancel()
+        alarmLoopJob = null
+        releaseAudioAndVibration()
+    }
+
+    private fun releaseAudioAndVibration() {
+        val track = activeTrack
+        activeTrack = null
+        if (track != null) {
+            runCatching { track.pause() }
+            runCatching { track.flush() }
+            runCatching { track.stop() }
+            runCatching { track.release() }
+        }
+        stopVibration()
+    }
+
+    private fun getVibrator(): Vibrator? {
+        return runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val manager = context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager
+                manager?.defaultVibrator
+            } else {
+                @Suppress("DEPRECATION")
+                context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+            }
+        }.getOrNull()
+    }
+
+    private fun startVibrationLoop() {
+        val vibrator = getVibrator() ?: return
+        if (!vibrator.hasVibrator()) return
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                vibrator.vibrate(VibrationEffect.createWaveform(VIBRATION_PATTERN, 0))
+            } else {
+                @Suppress("DEPRECATION")
+                vibrator.vibrate(VIBRATION_PATTERN, 0)
+            }
+        }
+    }
+
+    private fun stopVibration() {
+        val vibrator = getVibrator() ?: return
+        runCatching { vibrator.cancel() }
+    }
+
+    private fun synthesizeDigitalAlarmCyclePcm(): ShortArray {
+        val totalSamples = (SAMPLE_RATE * 1.20).toInt()
+        val pcm = ShortArray(totalSamples)
+        val pulseStarts = doubleArrayOf(0.00, 0.17, 0.34, 0.51)
+        val pulseLength = 0.115
+
+        for (i in 0 until totalSamples) {
+            val t = i.toDouble() / SAMPLE_RATE
+            var sampleValue = 0.0
+            for (start in pulseStarts) {
+                val local = t - start
+                if (local in 0.0..pulseLength) {
+                    val attack = min(1.0, local / 0.004)
+                    val release = min(1.0, (pulseLength - local) / 0.006)
+                    val env = attack * release
+
+                    val fundamental = sin(2.0 * PI * 880.0 * t)
+                    val harmonic2 = 0.65 * sin(2.0 * PI * 1760.0 * t)
+                    val harmonic3 = 0.45 * sin(2.0 * PI * 2640.0 * t)
+                    sampleValue = tanh((fundamental + harmonic2 + harmonic3) * 1.45) * env
+                    break
+                }
+            }
+            pcm[i] = (sampleValue * Short.MAX_VALUE * 0.94).toInt().coerceIn(
+                Short.MIN_VALUE.toInt(),
+                Short.MAX_VALUE.toInt()
+            ).toShort()
+        }
+        return pcm
+    }
+
+    private fun synthesizeGentleChimePcm(): ShortArray {
+        val totalSamples = (SAMPLE_RATE * 0.60).toInt()
+        val pcm = ShortArray(totalSamples)
+        val noteSplit = (SAMPLE_RATE * 0.16).toInt()
+
+        for (i in 0 until totalSamples) {
+            val t = i.toDouble() / SAMPLE_RATE
+            val env1 = min(1.0, t / 0.012) * exp(-t * 7.5)
+            val tone1 = (sin(2.0 * PI * 1046.5 * t) + 0.25 * sin(2.0 * PI * 2093.0 * t)) * env1
+
+            val tone2 = if (i >= noteSplit) {
+                val t2 = (i - noteSplit).toDouble() / SAMPLE_RATE
+                val env2 = min(1.0, t2 / 0.015) * exp(-t2 * 6.0)
+                (sin(2.0 * PI * 1318.5 * t2) + 0.2 * sin(2.0 * PI * 2637.0 * t2)) * env2
+            } else {
+                0.0
+            }
+
+            val mixed = ((tone1 * 0.42) + (tone2 * 0.46)).coerceIn(-0.95, 0.95)
+            pcm[i] = (mixed * Short.MAX_VALUE * 0.55).toInt().toShort()
+        }
+        return pcm
+    }
+
+    companion object {
+        const val CHANNEL_LOUD_ALARM = "daygrid_loud_alarms"
+        const val CHANNEL_GENTLE_CHIME = "daygrid_gentle_chimes"
+        private const val SAMPLE_RATE = 44100
+        private const val AUTO_STOP_DURATION_MS = 30_000L
+        private val VIBRATION_PATTERN = longArrayOf(0L, 420L, 220L, 420L, 440L)
+
+        fun notificationIdFor(alert: TaskReminderAlert): Int {
+            val base = alert.alertKey.hashCode()
+            return if (base == 0) 9001 else base
+        }
+    }
+}
+frist i want notification system base files with file by file i want gigive the file on web site
+Gemini 4 Neon
+Ran for 39s
+Here are the complete website (Offline PWA) notification & loud alarm system base files, file by file, ready to copy directly into your site root folder:
+1. manifest.json
+JSON
+{
+  "name": "DayGrid Offline Schedule",
+  "short_name": "DayGrid",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#ffffff",
+  "theme_color": "#111827",
+  "description": "100% offline daily schedule spreadsheet with advance loud task alarms."
+}
+2. sw.js
+JavaScript
+const CACHE_NAME = 'daygrid-offline-v1';
+const DB_NAME = 'daygrid_notifications_db';
+const DB_VERSION = 1;
+const STORE_TASKS = 'scheduled_tasks';
+const STORE_META = 'settings';
+
+self.addEventListener('install', (event) => {
+  self.skipWaiting();
+  event.waitUntil(
+    caches.open(CACHE_NAME).then((cache) =>
+      cache.addAll(['./', './index.html', './manifest.json', './alarm-audio.js', './notifications.js']).catch(() => {})
+    )
+  );
+});
+
+self.addEventListener('activate', (event) => {
+  event.waitUntil(
+    caches.keys().then((keys) =>
+      Promise.all(keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k)))
+    ).then(() => self.clients.claim())
+  );
+});
+
+self.addEventListener('fetch', (event) => {
+  if (event.request.method !== 'GET') return;
+  event.respondWith(
+    caches.match(event.request).then((cached) => cached || fetch(event.request).catch(() => cached))
+  );
+});
+
+function openDb() {
+  return new Promise((resolve, reject) => {
+    const req = indexedDB.open(DB_NAME, DB_VERSION);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains(STORE_TASKS)) {
+        db.createObjectStore(STORE_TASKS, { keyPath: 'id' });
+      }
+      if (!db.objectStoreNames.contains(STORE_META)) {
+        db.createObjectStore(STORE_META, { keyPath: 'key' });
+      }
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+async function getAllScheduledTasks() {
+  const db = await openDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORE_TASKS, 'readonly');
+    const req = tx.objectStore(STORE_TASKS).getAll();
+    req.onsuccess = () => resolve(req.result || []);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+async function putScheduledTask(task) {
+  const db = await openDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORE_TASKS, 'readwrite');
+    tx.objectStore(STORE_TASKS).put(task);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+}
+
+async function checkAndFireDueNotifications() {
+  const tasks = await getAllScheduledTasks();
+  const now = Date.now();
+
+  for (const task of tasks) {
+    if (task.completed || task.notified || !task.triggerAt) continue;
+
+    // Trigger if we are within 60 seconds after the scheduled trigger time
+    if (now >= task.triggerAt && now - task.triggerAt <= 60_000) {
+      task.notified = true;
+      await putScheduledTask(task);
+      await showTaskNotification(task, false);
+    }
+  }
+}
+
+async function showTaskNotification(task, useTrigger = false) {
+  const title = `Starts in ${task.leadMinutes} min (${task.startTime}) · ${task.title || 'Scheduled Task'}`;
+  const body = task.reason
+    ? `Why: ${task.reason}`
+    : `Starts in ${task.leadMinutes} minutes — get ready now.`;
+
+  const options = {
+    body,
+    tag: `daygrid-task-${task.id}`,
+    renotify: true,
+    requireInteraction: task.soundMode === 'LOUD_ALARM',
+    vibrate: task.soundMode === 'LOUD_ALARM' ? [420, 220, 420, 220, 420] : [120],
+    data: {
+      taskId: task.id,
+      dateKey: task.dateKey,
+      soundMode: task.soundMode,
+      startTime: task.startTime,
+      title: task.title,
+      reason: task.reason,
+      leadMinutes: task.leadMinutes
+    },
+    actions: [
+      { action: 'stop_alarm', title: 'Stop Alarm' },
+      { action: 'mark_done', title: 'Mark Done' }
+    ]
+  };
+
+  if (useTrigger && 'showTrigger' in Notification.prototype && typeof TimestampTrigger !== 'undefined') {
+    options.showTrigger = new TimestampTrigger(task.triggerAt);
+  }
+
+  await self.registration.showNotification(title, options);
+}
+
+async function scheduleAllTriggers(tasks) {
+  // Cancel any previously scheduled notifications
+  const existing = await self.registration.getNotifications({ includeTriggered: true }).catch(() => []);
+  existing.forEach((n) => {
+    if (n.tag && n.tag.startsWith('daygrid-task-')) n.close();
+  });
+
+  const now = Date.now();
+  const supportsTimestampTrigger =
+    'showTrigger' in Notification.prototype && typeof TimestampTrigger !== 'undefined';
+
+  if (!supportsTimestampTrigger) return;
+
+  for (const task of tasks) {
+    if (!task.completed && !task.notified && task.triggerAt && task.triggerAt > now) {
+      await showTaskNotification(task, true).catch(() => {});
+    }
+  }
+}
+
+self.addEventListener('message', (event) => {
+  const msg = event.data || {};
+  if (msg.type === 'SYNC_TASKS') {
+    event.waitUntil(scheduleAllTriggers(msg.tasks || []));
+  } else if (msg.type === 'CHECK_DUE_NOW') {
+    event.waitUntil(checkAndFireDueNotifications());
+  } else if (msg.type === 'SHOW_IMMEDIATE') {
+    event.waitUntil(showTaskNotification(msg.task, false));
+  }
+});
+
+self.addEventListener('periodicsync', (event) => {
+  if (event.tag === 'daygrid-check-reminders') {
+    event.waitUntil(checkAndFireDueNotifications());
+  }
+});
+
+self.addEventListener('notificationclick', (event) => {
+  const action = event.action;
+  const data = event.notification.data || {};
+  event.notification.close();
+
+  event.waitUntil(
+    (async () => {
+      const windowClients = await self.clients.matchAll({
+        type: 'window',
+        includeUncontrolled: true
+      });
+
+      if (action === 'stop_alarm') {
+        windowClients.forEach((client) => client.postMessage({ type: 'STOP_ALARM' }));
+        return;
+      }
+
+      if (action === 'mark_done' && data.taskId) {
+        windowClients.forEach((client) =>
+          client.postMessage({ type: 'MARK_TASK_DONE', taskId: data.taskId, dateKey: data.dateKey })
+        );
+        return;
+      }
+
+      // Focus existing app tab or open the schedule app window immediately
+      for (const client of windowClients) {
+        if ('focus' in client) {
+          await client.focus();
+          client.postMessage({ type: 'FOCUS_TASK', taskId: data.taskId, dateKey: data.dateKey });
+          return;
+        }
+      }
+      if (self.clients.openWindow) {
+        await self.clients.openWindow('./index.html');
+      }
+    })()
+  );
+});
+3. alarm-audio.js
+JavaScript
+/**
+ * 100% Offline Web Audio API Loud Digital Alarm & Gentle Chime Synthesizer.
+ * Requires zero external MP3/WAV files.
+ */
+export class AlarmAudioEngine {
+  constructor() {
+    this.audioCtx = null;
+    this.alarmIntervalId = null;
+    this.autoStopTimeoutId = null;
+    this.isRinging = false;
+  }
+
+  _ensureContext() {
+    if (!this.audioCtx) {
+      const Ctx = window.AudioContext || window.webkitAudioContext;
+      if (!Ctx) return null;
+      this.audioCtx = new Ctx();
+    }
+    if (this.audioCtx.state === 'suspended') {
+      this.audioCtx.resume().catch(() => {});
+    }
+    return this.audioCtx;
+  }
+
+  /**
+   * Call once inside any user click handler so browsers unlock audio playback.
+   */
+  unlock() {
+    this._ensureContext();
+  }
+
+  /**
+   * Loud digital alarm (4 sharp 880Hz + harmonic pulses repeating every 1.2s + vibration).
+   * Automatically stops after 30 seconds if not manually stopped.
+   */
+  startLoudAlarm(onAutoStop = () => {}) {
+    this.stop();
+    const ctx = this._ensureContext();
+    if (!ctx) return;
+
+    this.isRinging = true;
+    const playPulseCycle = () => {
+      if (!this.isRinging) return;
+      const now = ctx.currentTime;
+      const pulseOffsets = [0.0, 0.17, 0.34, 0.51];
+
+      pulseOffsets.forEach((offset) => {
+        const osc1 = ctx.createOscillator();
+        const osc2 = ctx.createOscillator();
+        const gain = ctx.createGain();
+
+        osc1.type = 'sawtooth';
+        osc1.frequency.setValueAtTime(880, now + offset);
+
+        osc2.type = 'square';
+        osc2.frequency.setValueAtTime(1760, now + offset);
+
+        gain.gain.setValueAtTime(0.001, now + offset);
+        gain.gain.linearRampToValueAtTime(0.45, now + offset + 0.01);
+        gain.gain.setValueAtTime(0.45, now + offset + 0.10);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + offset + 0.125);
+
+        osc1.connect(gain);
+        osc2.connect(gain);
+        gain.connect(ctx.destination);
+
+        osc1.start(now + offset);
+        osc2.start(now + offset);
+        osc1.stop(now + offset + 0.13);
+        osc2.stop(now + offset + 0.13);
+      });
+
+      if (navigator.vibrate) {
+        navigator.vibrate([420, 220, 420]);
+      }
+    };
+
+    playPulseCycle();
+    this.alarmIntervalId = setInterval(playPulseCycle, 1200);
+
+    this.autoStopTimeoutId = setTimeout(() => {
+      this.stop();
+      onAutoStop();
+    }, 30_000);
+  }
+
+  /**
+   * Soft offline two-note C6 -> E6 chime.
+   */
+  playGentleChime() {
+    this.stop();
+    const ctx = this._ensureContext();
+    if (!ctx) return;
+
+    const now = ctx.currentTime;
+    const notes = [
+      { freq: 1046.5, start: 0.0, duration: 0.25 },
+      { freq: 1318.5, start: 0.16, duration: 0.38 }
+    ];
+
+    notes.forEach(({ freq, start, duration }) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, now + start);
+
+      gain.gain.setValueAtTime(0.001, now + start);
+      gain.gain.linearRampToValueAtTime(0.28, now + start + 0.015);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + start + duration);
+
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+
+      osc.start(now + start);
+      osc.stop(now + start + duration + 0.02);
+    });
+  }
+
+  stop() {
+    this.isRinging = false;
+    if (this.alarmIntervalId) {
+      clearInterval(this.alarmIntervalId);
+      this.alarmIntervalId = null;
+    }
+    if (this.autoStopTimeoutId) {
+      clearTimeout(this.autoStopTimeoutId);
+      this.autoStopTimeoutId = null;
+    }
+    if (navigator.vibrate) {
+      navigator.vibrate(0);
+    }
+  }
+}
+4. notifications.js
+JavaScript
+import { AlarmAudioEngine } from './alarm-audio.js';
+
+const DB_NAME = 'daygrid_notifications_db';
+const DB_VERSION = 1;
+const STORE_TASKS = 'scheduled_tasks';
+const FIRED_SESSION_KEY = 'daygrid_fired_alert_keys';
+
+/**
+ * Computes exact trigger epoch timestamp for (YYYY-MM-DD + HH:MM) minus leadMinutes.
+ * Handles midnight, month, and year rollovers (e.g., 2026-12-08 00:00 - 5m => 2026-12-07 23:55).
+ */
+export function computeTriggerTimestamp(dateKey, startTime, leadMinutes = 5) {
+  if (!dateKey || !startTime) return null;
+  const dateMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateKey.trim());
+  const timeMatch = /^([01]\d|2[0-3]):([0-5]\d)$/.exec(startTime.trim());
+  if (!dateMatch || !timeMatch) return null;
+
+  const year = Number(dateMatch[1]);
+  const month = Number(dateMatch[2]) - 1;
+  const day = Number(dateMatch[3]);
+  const hour = Number(timeMatch[1]);
+  const minute = Number(timeMatch[2]);
+
+  const startDate = new Date(year, month, day, hour, minute, 0, 0);
+  return startDate.getTime() - leadMinutes * 60_000;
+}
+
+function openDb() {
+  return new Promise((resolve, reject) => {
+    const req = indexedDB.open(DB_NAME, DB_VERSION);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains(STORE_TASKS)) {
+        db.createObjectStore(STORE_TASKS, { keyPath: 'id' });
+      }
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+export class NotificationManager {
+  constructor({ onAlertTriggered, onAlarmStopped, onMarkDoneFromNotification } = {}) {
+    this.audio = new AlarmAudioEngine();
+    this.swRegistration = null;
+    this.intervalId = null;
+    this.enabled = false;
+    this.leadMinutes = 5; // Default: 5 minutes before task start
+    this.soundMode = 'LOUD_ALARM'; // 'LOUD_ALARM' | 'GENTLE_CHIME'
+    this.tasks = [];
+
+    this.onAlertTriggered = onAlertTriggered || (() => {});
+    this.onAlarmStopped = onAlarmStopped || (() => {});
+    this.onMarkDoneFromNotification = onMarkDoneFromNotification || (() => {});
+
+    this.firedKeys = this._loadFiredKeys();
+  }
+
+  _loadFiredKeys() {
+    try {
+      const raw = sessionStorage.getItem(FIRED_SESSION_KEY);
+      return new Set(raw ? JSON.parse(raw) : []);
+    } catch {
+      return new Set();
+    }
+  }
+
+  _saveFiredKeys() {
+    try {
+      sessionStorage.setItem(FIRED_SESSION_KEY, JSON.stringify([...this.firedKeys]));
+    } catch {}
+  }
+
+  async init() {
+    if ('serviceWorker' in navigator) {
+      try {
+        this.swRegistration = await navigator.serviceWorker.register('./sw.js');
+        navigator.serviceWorker.addEventListener('message', (event) => {
+          const msg = event.data || {};
+          if (msg.type === 'STOP_ALARM') {
+            this.stopAlarm();
+          } else if (msg.type === 'MARK_TASK_DONE') {
+            this.stopAlarm();
+            this.onMarkDoneFromNotification(msg.taskId, msg.dateKey);
+          }
+        });
+
+        // Register Periodic Background Sync fallback where supported
+        if ('periodicSync' in this.swRegistration) {
+          try {
+            await this.swRegistration.periodicSync.register('daygrid-check-reminders', {
+              minInterval: 60 * 1000
+            });
+          } catch {}
+        }
+      } catch {}
+    }
+
+    this._startForegroundTicker();
+  }
+
+  async requestPermissionAndEnable() {
+    this.audio.unlock();
+    if (!('Notification' in window)) {
+      this.enabled = true;
+      return 'in-app-only';
+    }
+    const permission = await Notification.requestPermission();
+    this.enabled = true;
+    await this.syncTasks(this.tasks);
+    return permission;
+  }
+
+  setConfig({ enabled, leadMinutes, soundMode }) {
+    if (typeof enabled === 'boolean') this.enabled = enabled;
+    if (typeof leadMinutes === 'number') {
+      this.leadMinutes = leadMinutes;
+      this.firedKeys.clear();
+      this._saveFiredKeys();
+    }
+    if (soundMode) this.soundMode = soundMode;
+    if (!this.enabled) this.stopAlarm();
+    return this.syncTasks(this.tasks);
+  }
+
+  /**
+   * Mirrors upcoming unchecked tasks to IndexedDB and updates Service Worker triggers.
+   * Each task item: { id, dateKey: 'YYYY-MM-DD', startTime: 'HH:MM', title, reason, completed }
+   */
+  async syncTasks(rawTasks) {
+    this.tasks = rawTasks || [];
+    const prepared = this.tasks
+      .filter((t) => !t.completed && t.startTime)
+      .map((t) => {
+        const triggerAt = computeTriggerTimestamp(t.dateKey, t.startTime, this.leadMinutes);
+        return {
+          id: String(t.id),
+          dateKey: t.dateKey,
+          startTime: t.startTime,
+          title: t.title || 'Scheduled Task',
+          reason: t.reason || '',
+          completed: Boolean(t.completed),
+          leadMinutes: this.leadMinutes,
+          soundMode: this.soundMode,
+          triggerAt,
+          notified: this.firedKeys.has(`${t.id}_${t.dateKey}_${t.startTime}_${this.leadMinutes}`)
+        };
+      })
+      .filter((t) => t.triggerAt !== null);
+
+    // Save into IndexedDB for sw.js access
+    try {
+      const db = await openDb();
+      await new Promise((resolve, reject) => {
+        const tx = db.transaction(STORE_TASKS, 'readwrite');
+        const store = tx.objectStore(STORE_TASKS);
+        store.clear();
+        if (this.enabled) {
+          prepared.forEach((item) => store.put(item));
+        }
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error);
+      });
+    } catch {}
+
+    // Notify Service Worker to refresh TimestampTriggers
+    const worker = this.swRegistration?.active || navigator.serviceWorker?.controller;
+    if (worker) {
+      worker.postMessage({
+        type: 'SYNC_TASKS',
+        tasks: this.enabled ? prepared : []
+      });
+    }
+  }
+
+  _startForegroundTicker() {
+    if (this.intervalId) clearInterval(this.intervalId);
+    this.intervalId = setInterval(() => this._checkDueNow(), 10_000);
+  }
+
+  _checkDueNow() {
+    if (!this.enabled) return;
+    const now = Date.now();
+
+    for (const task of this.tasks) {
+      if (task.completed || !task.startTime) continue;
+
+      const triggerAt = computeTriggerTimestamp(task.dateKey, task.startTime, this.leadMinutes);
+      if (!triggerAt) continue;
+
+      const dedupeKey = `${task.id}_${task.dateKey}_${task.startTime}_${this.leadMinutes}`;
+      if (this.firedKeys.has(dedupeKey)) continue;
+
+      // Fire when current wall-clock time enters the exact trigger minute
+      if (now >= triggerAt && now - triggerAt < 60_000) {
+        this.firedKeys.add(dedupeKey);
+        this._saveFiredKeys();
+        this._fireAlert({
+          ...task,
+          leadMinutes: this.leadMinutes,
+          soundMode: this.soundMode
+        });
+      }
+    }
+  }
+
+  triggerTestAlarm() {
+    this.audio.unlock();
+    const previewDate = new Date(Date.now() + this.leadMinutes * 60_000);
+    const hh = String(previewDate.getHours()).padStart(2, '0');
+    const mm = String(previewDate.getMinutes()).padStart(2, '0');
+    this._fireAlert({
+      id: 'test-alarm',
+      dateKey: previewDate.toISOString().slice(0, 10),
+      startTime: `${hh}:${mm}`,
+      title: 'Coding Sprint (Alarm Preview)',
+      reason: 'Advance task alarm preview',
+      leadMinutes: this.leadMinutes,
+      soundMode: this.soundMode
+    });
+  }
+
+  _fireAlert(alert) {
+    // 1. Play offline sound
+    if (alert.soundMode === 'LOUD_ALARM') {
+      this.audio.startLoudAlarm(() => this.onAlarmStopped());
+    } else {
+      this.audio.playGentleChime();
+    }
+
+    // 2. Show native OS/browser notification
+    if ('Notification' in window && Notification.permission === 'granted') {
+      const worker = this.swRegistration?.active || navigator.serviceWorker?.controller;
+      if (worker) {
+        worker.postMessage({ type: 'SHOW_IMMEDIATE', task: alert });
+      } else {
+        new Notification(
+          `Starts in ${alert.leadMinutes} min (${alert.startTime}) · ${alert.title}`,
+          {
+            body: alert.reason
+              ? `Why: ${alert.reason}`
+              : `Starts in ${alert.leadMinutes} minutes — get ready now.`,
+            requireInteraction: alert.soundMode === 'LOUD_ALARM'
+          }
+        );
+      }
+    }
+
+    // 3. Notify UI to display the in-app banner / Stop Alarm button
+    this.onAlertTriggered(alert);
+  }
+
+  stopAlarm() {
+    this.audio.stop();
+    this.onAlarmStopped();
+  }
+}

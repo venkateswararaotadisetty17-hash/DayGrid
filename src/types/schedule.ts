@@ -5,7 +5,6 @@ export interface ScheduleRow {
   done: boolean;
   startTime: string; // "HH:MM" 24-hour format
   endTime: string;   // Optional "HH:MM" 24-hour format
-  endTimeAlarm?: boolean; // Optional per-row override for End Time alarm
   task: string;
   category: CategoryOption;
   reason: string;    // Purpose of the task OR reason missed/delayed
@@ -20,31 +19,27 @@ export type EditableColumnKey =
 
 export type StatusFilter = 'all' | 'pending' | 'completed';
 
-export type LeadMinutesOption = 1 | 2 | 5 | 10;
+export type LeadMinutesOption = 0 | 1 | 2 | 5 | 10 | 15 | 30;
 
-export type BuiltinRingtoneKey =
-  | 'digital'
-  | 'double-beep'
-  | 'siren'
-  | 'chime'
-  | 'zen'
-  | 'pulse'
-  | 'radar';
+export type AlarmStage = 'pre_alarm' | 'exact_start';
 
-export interface BuiltinRingtoneMeta {
-  id: string; // "builtin:<key>"
-  key: BuiltinRingtoneKey;
+export type AlertSoundMode = 'LOUD_ALARM' | 'GENTLE_CHIME';
+
+export type DefaultRingtoneId =
+  | 'LOUD_ALARM'
+  | 'CLASSIC_BELL'
+  | 'URGENT_SIREN'
+  | 'RADAR_PING'
+  | 'MORNING_MELODY'
+  | 'RETRO_ARCADE'
+  | 'GENTLE_CHIME'
+  | 'SOFT_ZEN';
+
+export interface DefaultRingtoneOption {
+  id: DefaultRingtoneId;
   name: string;
   description: string;
-}
-
-export interface CustomRingtoneRecord {
-  id: string; // "custom:<uuid>"
-  name: string;
-  mimeType: string;
-  size: number;
-  blob: Blob;
-  createdAt: number;
+  style: 'loud' | 'melodic' | 'gentle';
 }
 
 export interface MonthlyStats {
@@ -64,30 +59,15 @@ export interface DaySummary {
 }
 
 export interface ActiveAlarmAlert {
-  alertKey: string;
+  id: string;
   dateKey: string;
-  rowId: string;
-  task: string;
   startTime: string;
-  timeLabel?: string;
+  title: string;
   reason: string;
   leadMinutes: number;
-  ringtoneName: string;
-  alarmType?: 'start' | 'end';
-  isTest?: boolean;
-  isSnoozed?: boolean;
-}
-
-export interface SnoozedAlarm {
-  alertKey: string;
-  fireAtMs: number;
-  dateKey: string;
-  rowId: string;
-  task: string;
-  startTime: string;
-  reason: string;
-  leadMinutes: number;
-  alarmType?: 'start' | 'end';
+  stage?: AlarmStage;
+  soundMode: AlertSoundMode;
+  ringtoneId?: string;
 }
 
 export interface NextAlarmPreview {
@@ -96,9 +76,10 @@ export interface NextAlarmPreview {
   task: string;
   startTime: string;
   triggerAtMs: number;
+  exactStartMs: number;
   triggerLabel: string;
-  alarmType?: 'start' | 'end';
-  isSnoozed?: boolean;
+  stage: AlarmStage;
+  leadMinutesForStage: number;
 }
 
 export interface BackupPayload {
@@ -126,38 +107,56 @@ export const CATEGORIES: readonly CategoryOption[] = [
   'Routine',
 ] as const;
 
-export const LEAD_TIME_OPTIONS: readonly LeadMinutesOption[] = [1, 2, 5, 10] as const;
+export const LEAD_TIME_OPTIONS: readonly LeadMinutesOption[] = [0, 1, 2, 5, 10, 15, 30] as const;
 
-export const BUILTIN_RINGTONES: readonly BuiltinRingtoneMeta[] = [
+export const DEFAULT_RINGTONES: readonly DefaultRingtoneOption[] = [
   {
-    id: 'builtin:digital',
-    key: 'digital',
-    name: 'Classic Digital Siren',
-    description: 'Piercing 880Hz / 1174.66Hz square + triangle pulse every 0.7s',
+    id: 'LOUD_ALARM',
+    name: 'Loud Digital Alarm',
+    description: 'Sharp 880Hz + 1760Hz pulses with vibration',
+    style: 'loud',
   },
   {
-    id: 'builtin:double-beep',
-    key: 'double-beep',
-    name: 'Urgent Double-Beep',
-    description: 'Rapid high-pitch 1046.5Hz double-beep cadence every 0.6s',
+    id: 'CLASSIC_BELL',
+    name: 'Classic Alarm Bell',
+    description: 'Bright metallic twin-bell clapper ring',
+    style: 'loud',
   },
   {
-    id: 'builtin:siren',
-    key: 'siren',
-    name: 'Emergency Pulse',
-    description: 'Rising 750Hz to 1350Hz wake-up sweep every 0.8s',
+    id: 'URGENT_SIREN',
+    name: 'Urgent Pulse Siren',
+    description: 'Rising 740Hz to 1480Hz wake-up sweep',
+    style: 'loud',
   },
   {
-    id: 'builtin:chime',
-    key: 'chime',
-    name: 'Gentle Morning Chime',
-    description: 'Warm ascending harmonic wake-up chime',
+    id: 'RADAR_PING',
+    name: 'Radar Ping',
+    description: 'Crisp four-note sonar wake-up cadence',
+    style: 'loud',
   },
   {
-    id: 'builtin:zen',
-    key: 'zen',
+    id: 'MORNING_MELODY',
+    name: 'Morning Melody',
+    description: 'Bright ascending harmonic arpeggio',
+    style: 'melodic',
+  },
+  {
+    id: 'RETRO_ARCADE',
+    name: 'Retro Chiptune',
+    description: 'Upbeat 8-bit square-wave wake-up jingle',
+    style: 'melodic',
+  },
+  {
+    id: 'GENTLE_CHIME',
+    name: 'Gentle Chime',
+    description: 'Soft two-note C6 to E6 offline chime',
+    style: 'gentle',
+  },
+  {
+    id: 'SOFT_ZEN',
     name: 'Soft Zen Bell',
-    description: 'Deep resonant singing-bowl tone',
+    description: 'Warm resonant 528Hz singing-bowl tone',
+    style: 'gentle',
   },
 ] as const;
 

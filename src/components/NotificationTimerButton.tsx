@@ -75,12 +75,12 @@ export function NotificationTimerButton({
       {enabled ? (
         <>
           <SolidRingingBellIcon className="w-4 h-4 sm:w-[18px] sm:h-[18px] shrink-0" />
-          <span>{leadMinutes}m</span>
+          <span>{leadMinutes === 0 ? 'On' : `${leadMinutes}m`}</span>
         </>
       ) : (
         <>
           <BellOff className="w-4 h-4 shrink-0" />
-          {showTimerWhenOff && <span>{leadMinutes}m</span>}
+          {showTimerWhenOff && <span>{leadMinutes === 0 ? 'On' : `${leadMinutes}m`}</span>}
         </>
       )}
     </button>
