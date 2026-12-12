@@ -3,12 +3,13 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-    <meta name="theme-color" content="#2563EB" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <meta name="theme-color" content="#2563eb" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="default" />
     <meta name="apple-mobile-web-app-title" content="DayGrid" />
-    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <link rel="apple-touch-icon" href="/icon-192.png" />
     <link rel="icon" type="image/svg+xml" href="/icon.svg" />
     <title>DayGrid — Offline Daily Schedule Spreadsheet</title>
     <meta name="description" content="Offline-first daily schedule spreadsheet with live daily and monthly progress, loud advance alarms, and local backups." />
@@ -25,6 +26,19 @@
             document.documentElement.classList.add('dark');
           }
         } catch (e) {}
+
+        window.__deferredInstallPrompt = null;
+        window.__pwaInstalled = false;
+        window.addEventListener('beforeinstallprompt', function (e) {
+          e.preventDefault();
+          window.__deferredInstallPrompt = e;
+          window.dispatchEvent(new Event('pwa-install-ready'));
+        });
+        window.addEventListener('appinstalled', function () {
+          window.__deferredInstallPrompt = null;
+          window.__pwaInstalled = true;
+          window.dispatchEvent(new Event('pwa-installed'));
+        });
       })();
     </script>
   </head>

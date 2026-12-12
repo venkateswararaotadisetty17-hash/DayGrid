@@ -70,7 +70,7 @@ export function MobileBottomNav({
             <BellOff className="w-5 h-5" />
           )}
           <span className="text-[10px] font-mono-tabular font-semibold tracking-tight mt-0.5">
-            {alarmEnabled ? `${leadMinutes}m On` : 'Alarms'}
+            {alarmEnabled ? (leadMinutes === 0 ? 'Exact On' : `${leadMinutes}m On`) : 'Alarms'}
           </span>
         </button>
 

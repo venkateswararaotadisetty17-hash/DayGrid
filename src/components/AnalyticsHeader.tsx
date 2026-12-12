@@ -10,12 +10,18 @@ import {
   Moon,
   Plus,
   Search,
+  Settings,
+  Smartphone,
   Sun,
   Upload,
 } from 'lucide-react';
 import { LeadMinutesOption } from '../types/schedule';
+import { isNativeCapacitorApp } from '../utils/capacitorNativeAlarm';
 import { NotificationTimerButton } from './NotificationTimerButton';
 import { PWAInstallButton } from './PWAInstallButton';
+
+const ANDROID_APK_URL =
+  'https://github.com/venkateswararaotadisetty17-hash/DayGrid/releases/download/v1.0.0/app-debug.apk';
 
 interface AnalyticsHeaderProps {
   theme: 'light' | 'dark';
@@ -24,7 +30,7 @@ interface AnalyticsHeaderProps {
   totalRows: number;
   showFilterBar: boolean;
   onToggleFilterBar: () => void;
-  onOpenAlarmSettings: () => void;
+  onOpenAlarmSettings: (tab?: 'ringtones' | 'schedule') => void;
   onOpenMonthlyOverview: () => void;
   onToggleTheme: () => void;
   onQuickAddRow: () => void;
@@ -57,6 +63,7 @@ export function AnalyticsHeader({
   const [openMenu, setOpenMenu] = useState<OpenMenu>(null);
   const menuContainerRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const isNativeApp = isNativeCapacitorApp();
 
   // Close popovers on outside click or Escape
   useEffect(() => {
@@ -93,23 +100,23 @@ export function AnalyticsHeader({
     <header className="sticky top-0 z-30 pt-safe border-b border-slate-200/80 dark:border-slate-800 bg-[#F8FAFC]/95 dark:bg-[#0B0F17]/95 backdrop-blur-sm">
       <div
         ref={menuContainerRef}
-        className="max-w-[1160px] mx-auto px-3 sm:px-6 h-[52px] sm:h-14 flex items-center justify-between gap-2"
+        className="max-w-[1160px] mx-auto px-2 sm:px-6 h-[52px] sm:h-14 flex items-center justify-between gap-1 sm:gap-2"
       >
         {/* Left: DayGrid Brand Logo Mark + Wordmark + Soft Blue + Add Row */}
-        <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
-          <div className="flex items-center gap-2.5 shrink-0">
+        <div className="flex items-center gap-1.5 sm:gap-3 min-w-0">
+          <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
             <span
-              className="inline-flex items-center justify-center w-9 h-9 rounded-xl bg-[#2563EB] shadow-xs shrink-0"
+              className="inline-flex items-center justify-center w-7 h-7 sm:w-9 sm:h-9 rounded-lg sm:rounded-xl bg-[#2563EB] shadow-xs shrink-0"
               aria-hidden="true"
             >
-              <svg viewBox="0 0 24 24" className="w-5 h-5" fill="none">
+              <svg viewBox="0 0 24 24" className="w-4 h-4 sm:w-5 sm:h-5" fill="none">
                 <rect x="4" y="4" width="6.5" height="6.5" rx="1.6" fill="#FFFFFF" />
                 <rect x="13.5" y="4" width="6.5" height="6.5" rx="1.6" fill="#FFFFFF" />
                 <rect x="4" y="13.5" width="6.5" height="6.5" rx="1.6" fill="#FFFFFF" />
                 <rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1.6" fill="#FFFFFF" />
               </svg>
             </span>
-            <span className="font-display text-[19px] sm:text-[21px] font-semibold tracking-tight text-slate-900 dark:text-slate-50 whitespace-nowrap">
+            <span className="font-display text-[15px] sm:text-[21px] font-semibold tracking-tight text-slate-900 dark:text-slate-50 whitespace-nowrap">
               DayGrid
             </span>
           </div>
@@ -125,20 +132,42 @@ export function AnalyticsHeader({
           </button>
         </div>
 
-        {/* Right: Alarm Settings Trigger, Routines Menu, Backup Menu, Install, Dark/Light */}
+        {/* Right: 1m Notification Badge, Always-Visible Install App Pill, Routines Menu, Backup Menu, Dark/Light */}
         <div className="flex items-center gap-1 sm:gap-1.5 relative shrink-0">
-          {/* Alarm & Ringtone Settings Modal Button */}
+          {/* Alarm & Pre-Alarm Timer Settings Button */}
           <NotificationTimerButton
             enabled={notificationsEnabled}
             leadMinutes={leadMinutes}
-            onClick={onOpenAlarmSettings}
-            ariaLabel="Open alarm and ringtone settings"
+            onClick={() => onOpenAlarmSettings('schedule')}
+            ariaLabel="Open pre-alarm timer and alert settings"
             title={
               notificationsEnabled
-                ? `Alarm active (${leadMinutes}m before start) — click for ringtones & settings`
-                : 'Alarms paused — click for ringtones & settings'
+                ? leadMinutes > 0
+                  ? `Pre-alarm active (${leadMinutes}m before start) — click to adjust timer`
+                  : 'Alarm active (exact start time) — click to adjust timer'
+                : 'Alarms paused — click for timer & ringtone settings'
             }
           />
+
+          {/* Always-Visible Install App Pill Button (auto-hides only in standalone installed mode) */}
+          <PWAInstallButton />
+
+          {/* Download Native Android APK Button (hidden inside native Capacitor app) */}
+          {!isNativeApp && (
+            <a
+              href={ANDROID_APK_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              aria-label="Download Android App"
+              title="Download Android App (APK)"
+              className="inline-flex items-center justify-center gap-1.5 h-7 sm:h-8 px-2 sm:px-3 rounded-full text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 active:scale-[0.98] text-white shadow-xs shadow-emerald-600/20 transition whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-600"
+            >
+              <Smartphone className="w-3.5 h-3.5 shrink-0" />
+              <span className="hidden lg:inline">Download Android App</span>
+              <span className="hidden sm:inline lg:hidden">Android App</span>
+              <span className="sm:hidden">APK</span>
+            </a>
+          )}
 
           {/* Routines, Templates, Overview & Filter Menu */}
           <div className="relative">
@@ -148,13 +177,13 @@ export function AnalyticsHeader({
               aria-expanded={openMenu === 'routine'}
               aria-label="Routines, templates, monthly overview, and filters"
               title="Templates, Copy Yesterday & Filters"
-              className={`inline-flex items-center justify-center w-9 h-9 rounded-xl transition-colors cursor-pointer ${
+              className={`inline-flex items-center justify-center w-7 h-7 sm:w-9 sm:h-9 rounded-xl transition-colors cursor-pointer ${
                 openMenu === 'routine' || showFilterBar
                   ? 'bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300'
                   : 'text-slate-600 dark:text-slate-300 hover:bg-slate-200/60 dark:hover:bg-slate-800'
               }`}
             >
-              <ListChecks className="w-[18px] h-[18px]" />
+              <ListChecks className="w-[16px] h-[16px] sm:w-[18px] sm:h-[18px]" />
             </button>
 
             {openMenu === 'routine' && (
@@ -211,10 +240,6 @@ export function AnalyticsHeader({
                   <Search className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />
                   <span>{showFilterBar ? 'Hide Search & Filters' : 'Search & Filter Rows'}</span>
                 </button>
-
-                <div className="sm:hidden pt-1.5 mt-1 border-t border-slate-100 dark:border-slate-800 px-1 pb-1">
-                  <PWAInstallButton fullWidth />
-                </div>
               </div>
             )}
           </div>
@@ -227,13 +252,13 @@ export function AnalyticsHeader({
               aria-expanded={openMenu === 'backup'}
               aria-label="Export and import backup"
               title="Export CSV (Excel) & JSON Backup"
-              className={`inline-flex items-center justify-center w-9 h-9 rounded-xl transition-colors cursor-pointer ${
+              className={`inline-flex items-center justify-center w-7 h-7 sm:w-9 sm:h-9 rounded-xl transition-colors cursor-pointer ${
                 openMenu === 'backup'
                   ? 'bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300'
                   : 'text-slate-600 dark:text-slate-300 hover:bg-slate-200/60 dark:hover:bg-slate-800'
               }`}
             >
-              <ArrowUpDown className="w-[17px] h-[17px]" />
+              <ArrowUpDown className="w-[15px] h-[15px] sm:w-[17px] sm:h-[17px]" />
             </button>
 
             {openMenu === 'backup' && (
@@ -284,9 +309,16 @@ export function AnalyticsHeader({
             aria-label="Import JSON backup file"
           />
 
-          <div className="hidden sm:block">
-            <PWAInstallButton />
-          </div>
+          {/* Settings Gear Button (Ringtones & Alarm Settings) */}
+          <button
+            type="button"
+            onClick={() => onOpenAlarmSettings('ringtones')}
+            aria-label="Open ringtones and alarm settings"
+            title="Ringtones & Alarm Settings"
+            className="inline-flex items-center justify-center w-7 h-7 sm:w-9 sm:h-9 rounded-xl text-slate-600 dark:text-slate-300 hover:bg-slate-200/60 dark:hover:bg-slate-800 transition-colors duration-150 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600"
+          >
+            <Settings className="w-[16px] h-[16px] sm:w-[18px] sm:h-[18px]" />
+          </button>
 
           {/* Dark / Light Mode Toggle */}
           <button
@@ -294,12 +326,12 @@ export function AnalyticsHeader({
             onClick={onToggleTheme}
             aria-label={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
             title={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
-            className="inline-flex items-center justify-center w-9 h-9 rounded-xl text-slate-600 dark:text-slate-300 hover:bg-slate-200/60 dark:hover:bg-slate-800 transition-colors duration-150 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600"
+            className="inline-flex items-center justify-center w-7 h-7 sm:w-9 sm:h-9 rounded-xl text-slate-600 dark:text-slate-300 hover:bg-slate-200/60 dark:hover:bg-slate-800 transition-colors duration-150 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600"
           >
             {theme === 'dark' ? (
-              <Sun className="w-[18px] h-[18px]" />
+              <Sun className="w-[16px] h-[16px] sm:w-[18px] sm:h-[18px]" />
             ) : (
-              <Moon className="w-[18px] h-[18px]" />
+              <Moon className="w-[16px] h-[16px] sm:w-[18px] sm:h-[18px]" />
             )}
           </button>
         </div>

@@ -1,31 +1,127 @@
 import { LeadMinutesOption, ScheduleRow } from '../types/schedule';
+import { isNativeCapacitorApp } from './capacitorNativeAlarm';
 import {
   formatTime12h,
   getTaskTriggerTimestamp,
   getTodayKey,
-  isRowEndTimeAlarmActive,
   shiftDateKey,
 } from './storage';
 
-const PUSH_SESSION_KEY = 'daysheet:webpush_session';
+const PUSH_META_KEY = 'daysheet:webpush_meta';
 
-export interface WebPushSession {
+export interface WebPushMeta {
   deviceId: string;
-  authToken: string;
+  endpoint: string;
   vapidPublicKey: string;
-  enabled: boolean;
+  updatedAt: number;
 }
 
-export interface SyncPushAlarmPayload {
+export interface InAppBrowserInfo {
+  isInAppBrowser: boolean;
+  browserName: string | null;
+  guidance: string | null;
+}
+
+export type PushSyncStatus =
+  | 'subscribed'
+  | 'default'
+  | 'denied'
+  | 'unsupported'
+  | 'in-app-browser'
+  | 'error';
+
+export interface PushSyncResult {
+  status: PushSyncStatus;
+  deviceId?: string;
+  vapidPublicKey?: string;
+  error?: string;
+}
+
+export interface BackendAlarmPayload {
+  alarmId: string;
   alertKey: string;
   triggerAtMs: number;
   dateKey: string;
   rowId: string;
-  alarmType: 'start' | 'end';
-  task: string;
-  timeLabel: string;
+  stage: 'pre_alarm' | 'exact_start';
+  leadMinutes: number;
+  startTime: string;
+  reason: string;
   title: string;
   body: string;
+  url: string;
+}
+
+/**
+ * Resolves the live backend API base URL.
+ * Uses VITE_API_URL when frontend is deployed separately (e.g. GitHub Pages -> Render),
+ * or same-origin relative paths when served directly by the Node/Express server.
+ */
+export function getApiBaseUrl(): string {
+  const envUrl =
+    typeof import.meta !== 'undefined' &&
+    import.meta.env &&
+    typeof import.meta.env.VITE_API_URL === 'string'
+      ? import.meta.env.VITE_API_URL.trim()
+      : '';
+
+  if (envUrl) {
+    return envUrl.replace(/\/+$/, '');
+  }
+  return '';
+}
+
+export function apiUrl(path: string): string {
+  const base = getApiBaseUrl();
+  const normalizedPath = path.startsWith('/') ? path : `/${path}`;
+  return base ? `${base}${normalizedPath}` : normalizedPath;
+}
+
+export function isGitHubPagesWithoutApiUrl(): boolean {
+  if (typeof window === 'undefined') return false;
+  return window.location.hostname.endsWith('.github.io') && !getApiBaseUrl();
+}
+
+export function detectInAppBrowser(): InAppBrowserInfo {
+  if (typeof window === 'undefined' || isNativeCapacitorApp()) {
+    return { isInAppBrowser: false, browserName: null, guidance: null };
+  }
+  const ua = window.navigator.userAgent || '';
+  let browserName: string | null = null;
+
+  if (/whatsapp/i.test(ua)) {
+    browserName = 'WhatsApp';
+  } else if (/instagram/i.test(ua)) {
+    browserName = 'Instagram';
+  } else if (/fban|fbav|fb_iab|messenger/i.test(ua)) {
+    browserName = 'Facebook';
+  } else if (/\bgsa\/|googleapp/i.test(ua)) {
+    browserName = 'Google App';
+  } else if (/line\//i.test(ua)) {
+    browserName = 'LINE';
+  } else if (/snapchat/i.test(ua)) {
+    browserName = 'Snapchat';
+  } else if (/bytedancewebview|musical_ly|tiktok/i.test(ua)) {
+    browserName = 'TikTok';
+  } else if (/linkedinapp/i.test(ua)) {
+    browserName = 'LinkedIn';
+  } else if (/twitter|x-client/i.test(ua)) {
+    browserName = 'X';
+  } else if (/telegram/i.test(ua)) {
+    browserName = 'Telegram';
+  } else if (/android/i.test(ua) && /;\s*wv\)/i.test(ua)) {
+    browserName = 'In-App Browser / Custom Tab';
+  }
+
+  if (!browserName) {
+    return { isInAppBrowser: false, browserName: null, guidance: null };
+  }
+
+  return {
+    isInAppBrowser: true,
+    browserName,
+    guidance: `Opened inside ${browserName}. Lock-screen alarms & push notifications are blocked in in-app browsers — tap ⋮ → Open in Chrome.`,
+  };
 }
 
 export function isWebPushSupported(): boolean {
@@ -37,18 +133,18 @@ export function isWebPushSupported(): boolean {
   );
 }
 
-export function loadWebPushSession(): WebPushSession | null {
+export function loadPushMeta(): WebPushMeta | null {
   try {
-    const raw = localStorage.getItem(PUSH_SESSION_KEY);
+    const raw = localStorage.getItem(PUSH_META_KEY);
     if (!raw) return null;
-    const parsed = JSON.parse(raw) as Partial<WebPushSession>;
-    if (
-      typeof parsed.deviceId === 'string' &&
-      typeof parsed.authToken === 'string' &&
-      typeof parsed.vapidPublicKey === 'string' &&
-      parsed.enabled === true
-    ) {
-      return parsed as WebPushSession;
+    const parsed = JSON.parse(raw) as Partial<WebPushMeta>;
+    if (typeof parsed.deviceId === 'string' && typeof parsed.endpoint === 'string') {
+      return {
+        deviceId: parsed.deviceId,
+        endpoint: parsed.endpoint,
+        vapidPublicKey: typeof parsed.vapidPublicKey === 'string' ? parsed.vapidPublicKey : '',
+        updatedAt: typeof parsed.updatedAt === 'number' ? parsed.updatedAt : Date.now(),
+      };
     }
     return null;
   } catch {
@@ -56,21 +152,22 @@ export function loadWebPushSession(): WebPushSession | null {
   }
 }
 
-function saveWebPushSession(session: WebPushSession | null): void {
+function savePushMeta(meta: WebPushMeta | null): void {
   try {
-    if (!session) {
-      localStorage.removeItem(PUSH_SESSION_KEY);
+    if (!meta) {
+      localStorage.removeItem(PUSH_META_KEY);
     } else {
-      localStorage.setItem(PUSH_SESSION_KEY, JSON.stringify(session));
+      localStorage.setItem(PUSH_META_KEY, JSON.stringify(meta));
     }
   } catch {
-    // Ignore storage quota issues
+    // Ignore storage errors
   }
 }
 
-function urlBase64ToUint8Array(base64String: string): Uint8Array<ArrayBuffer> {
-  const padding = '='.repeat((4 - (base64String.length % 4)) % 4);
-  const base64 = (base64String + padding).replace(/-/g, '+').replace(/_/g, '/');
+export function urlBase64ToUint8Array(base64String: string): Uint8Array<ArrayBuffer> {
+  const cleaned = base64String.trim();
+  const padding = '='.repeat((4 - (cleaned.length % 4)) % 4);
+  const base64 = (cleaned + padding).replace(/-/g, '+').replace(/_/g, '/');
   const rawData = window.atob(base64);
   const buffer = new ArrayBuffer(rawData.length);
   const outputArray = new Uint8Array(buffer);
@@ -80,100 +177,168 @@ function urlBase64ToUint8Array(base64String: string): Uint8Array<ArrayBuffer> {
   return outputArray;
 }
 
-async function fetchServerVapidKey(): Promise<string> {
-  const res = await fetch('/api/push/vapid-public-key', { cache: 'no-store' });
-  if (!res.ok) {
-    throw new Error('Background push server is currently unavailable.');
+async function parseJsonResponse<T>(res: Response, fallbackError: string): Promise<T> {
+  const contentType = res.headers.get('content-type') || '';
+  if (!contentType.includes('application/json')) {
+    if (isGitHubPagesWithoutApiUrl()) {
+      throw new Error(
+        'Backend API URL (VITE_API_URL) is not configured for this GitHub Pages build.'
+      );
+    }
+    throw new Error(`${fallbackError} (HTTP ${res.status})`);
   }
-  const data = (await res.json()) as { publicKey?: string };
+  const data = (await res.json()) as T & { error?: string };
+  if (!res.ok) {
+    throw new Error(data.error || `${fallbackError} (HTTP ${res.status})`);
+  }
+  return data;
+}
+
+export async function getVapidPublicKey(): Promise<string> {
+  const envKey =
+    typeof import.meta !== 'undefined' &&
+    import.meta.env &&
+    typeof import.meta.env.VITE_VAPID_PUBLIC_KEY === 'string'
+      ? import.meta.env.VITE_VAPID_PUBLIC_KEY.trim()
+      : '';
+
+  if (envKey) {
+    return envKey;
+  }
+
+  const res = await fetch(apiUrl('/api/vapid-public-key'), { cache: 'no-store' });
+  const data = await parseJsonResponse<{ publicKey?: string }>(
+    res,
+    'Push server is unreachable'
+  );
   if (!data.publicKey) {
     throw new Error('Server did not return a VAPID public key.');
   }
-  return data.publicKey;
+  return data.publicKey.trim();
 }
 
-async function registerSubscriptionWithServer(
-  subscription: PushSubscription,
-  existingToken?: string
-): Promise<WebPushSession> {
-  const headers: Record<string, string> = {
-    'Content-Type': 'application/json',
-  };
-  if (existingToken) {
-    headers.Authorization = `Bearer ${existingToken}`;
+export async function registerRootServiceWorker(): Promise<ServiceWorkerRegistration | null> {
+  if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) {
+    return null;
   }
-
-  const res = await fetch('/api/push/subscribe', {
-    method: 'POST',
-    headers,
-    body: JSON.stringify({ subscription: subscription.toJSON() }),
+  return navigator.serviceWorker.register('/sw.js', {
+    scope: '/',
+    updateViaCache: 'none',
   });
-
-  if (!res.ok) {
-    const errBody = (await res.json().catch(() => ({}))) as { error?: string };
-    throw new Error(errBody.error || 'Could not register device for background push.');
-  }
-
-  const data = (await res.json()) as {
-    deviceId: string;
-    authToken?: string;
-    vapidPublicKey: string;
-  };
-
-  const session: WebPushSession = {
-    deviceId: data.deviceId,
-    authToken: data.authToken || existingToken || '',
-    vapidPublicKey: data.vapidPublicKey,
-    enabled: true,
-  };
-  saveWebPushSession(session);
-  return session;
 }
 
-export async function subscribeToBackgroundPush(): Promise<WebPushSession> {
+/**
+ * Ensures PushSubscription is active and POSTs the exact subscription JSON object
+ * to backend `/api/subscribe`.
+ */
+export async function syncPushSubscription(options?: {
+  requestPermission?: boolean;
+}): Promise<PushSyncResult> {
+  const inApp = detectInAppBrowser();
+  if (inApp.isInAppBrowser) {
+    return {
+      status: 'in-app-browser',
+      error: inApp.guidance || 'Tap ⋮ → Open in Chrome to enable push notifications.',
+    };
+  }
+
   if (!isWebPushSupported()) {
-    throw new Error('Web Push is not supported in this browser.');
+    return {
+      status: 'unsupported',
+      error: 'Web Push notifications are not supported in this browser.',
+    };
   }
 
   let permission = Notification.permission;
-  if (permission === 'default') {
+  if (permission === 'default' && options?.requestPermission) {
     permission = await Notification.requestPermission();
   }
+
+  if (permission === 'denied') {
+    return {
+      status: 'denied',
+      error:
+        'Notifications are blocked by your browser. Click the address bar lock/settings icon → Permissions → Notifications → Allow.',
+    };
+  }
+
   if (permission !== 'granted') {
-    throw new Error('Please allow browser notifications to enable background push.');
+    return {
+      status: 'default',
+      error: 'Notification permission has not been granted yet.',
+    };
   }
 
-  const vapidPublicKey = await fetchServerVapidKey();
-  const registration = await navigator.serviceWorker.ready;
-  const existingSession = loadWebPushSession();
+  try {
+    await registerRootServiceWorker();
+    const registration = await navigator.serviceWorker.ready;
+    const vapidPublicKey = await getVapidPublicKey();
+    const prevMeta = loadPushMeta();
 
-  let subscription = await registration.pushManager.getSubscription();
-  if (subscription && existingSession && existingSession.vapidPublicKey !== vapidPublicKey) {
-    await subscription.unsubscribe().catch(() => undefined);
-    subscription = null;
-  }
+    let subscription = await registration.pushManager.getSubscription();
+    if (subscription && prevMeta?.vapidPublicKey && prevMeta.vapidPublicKey !== vapidPublicKey) {
+      await subscription.unsubscribe().catch(() => undefined);
+      subscription = null;
+    }
 
-  if (!subscription) {
-    subscription = await registration.pushManager.subscribe({
-      userVisibleOnly: true,
-      applicationServerKey: urlBase64ToUint8Array(vapidPublicKey),
+    if (!subscription) {
+      subscription = await registration.pushManager.subscribe({
+        userVisibleOnly: true,
+        applicationServerKey: urlBase64ToUint8Array(vapidPublicKey),
+      });
+    }
+
+    const subJson = subscription.toJSON();
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+    };
+    if (prevMeta?.deviceId) {
+      headers['X-Device-Id'] = prevMeta.deviceId;
+    }
+
+    const res = await fetch(apiUrl('/api/subscribe'), {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(subJson),
     });
-  }
 
-  return registerSubscriptionWithServer(subscription, existingSession?.authToken);
+    const data = await parseJsonResponse<{
+      ok?: boolean;
+      deviceId?: string;
+      subscriptionId?: string;
+      vapidPublicKey?: string;
+    }>(res, 'Failed to sync push subscription');
+
+    const deviceId = data.deviceId || data.subscriptionId || prevMeta?.deviceId || '';
+    savePushMeta({
+      deviceId,
+      endpoint: subJson.endpoint || '',
+      vapidPublicKey: data.vapidPublicKey || vapidPublicKey,
+      updatedAt: Date.now(),
+    });
+
+    return {
+      status: 'subscribed',
+      deviceId,
+      vapidPublicKey: data.vapidPublicKey || vapidPublicKey,
+    };
+  } catch (err) {
+    const message =
+      err instanceof Error ? err.message : 'Could not subscribe to push notifications.';
+    return {
+      status: 'error',
+      error: message,
+    };
+  }
 }
 
 export async function unsubscribeFromBackgroundPush(): Promise<void> {
-  const session = loadWebPushSession();
-
-  if (session) {
-    await fetch('/api/push/unsubscribe', {
-      method: 'DELETE',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${session.authToken}`,
-      },
-      body: JSON.stringify({ deviceId: session.deviceId }),
+  const meta = loadPushMeta();
+  if (meta?.endpoint || meta?.deviceId) {
+    await fetch(apiUrl('/api/unsubscribe'), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ endpoint: meta.endpoint, deviceId: meta.deviceId }),
     }).catch(() => undefined);
   }
 
@@ -188,68 +353,74 @@ export async function unsubscribeFromBackgroundPush(): Promise<void> {
       // Non-fatal
     }
   }
-
-  saveWebPushSession(null);
+  savePushMeta(null);
 }
 
-export function buildUpcomingPushAlarms(
+export function buildUpcomingBackendAlarms(
   loadDay: (dateKey: string) => ScheduleRow[],
+  activeDateKey: string,
+  activeRows: ScheduleRow[],
   leadMinutes: LeadMinutesOption,
   alarmEnabled: boolean,
-  endTimeAlarmEnabled: boolean
-): SyncPushAlarmPayload[] {
+  ringAtExactStart: boolean
+): BackendAlarmPayload[] {
   if (!alarmEnabled) return [];
 
   const now = Date.now();
   const todayKey = getTodayKey();
   const tomorrowKey = shiftDateKey(todayKey, 1);
-  const alarms: SyncPushAlarmPayload[] = [];
+  const dateKeys = Array.from(new Set([todayKey, tomorrowKey]));
+  const alarms: BackendAlarmPayload[] = [];
 
-  for (const dateKey of [todayKey, tomorrowKey]) {
-    const rows = loadDay(dateKey);
+  for (const dKey of dateKeys) {
+    const rows = dKey === activeDateKey ? activeRows : loadDay(dKey);
     for (const row of rows) {
-      if (row.done) continue;
+      if (row.done || !row.startTime) continue;
 
-      if (row.startTime) {
-        const triggerAtMs = getTaskTriggerTimestamp(dateKey, row.startTime, leadMinutes);
-        if (triggerAtMs !== null && triggerAtMs > now - 60_000) {
-          const timeLabel = formatTime12h(row.startTime);
-          const bodyParts = [`Starts at ${timeLabel} (${row.category})`];
-          if (row.reason.trim()) {
-            bodyParts.push(`Note: ${row.reason.trim()}`);
-          }
+      const taskTitle = row.task.trim() || 'Scheduled Task';
+      const timeLabel = formatTime12h(row.startTime);
+      const reasonText = row.reason.trim();
+
+      if (leadMinutes > 0) {
+        const preMs = getTaskTriggerTimestamp(dKey, row.startTime, leadMinutes);
+        if (preMs !== null && preMs > now - 60_000) {
+          const alertKey = `${row.id}_${dKey}_${row.startTime}_pre_${leadMinutes}`;
           alarms.push({
-            alertKey: `${dateKey}:${row.id}:${row.startTime}:${leadMinutes}`,
-            triggerAtMs,
-            dateKey,
+            alarmId: alertKey,
+            alertKey,
+            triggerAtMs: preMs,
+            dateKey: dKey,
             rowId: row.id,
-            alarmType: 'start',
-            task: row.task || 'Scheduled Task',
-            timeLabel,
-            title: `Upcoming in ${leadMinutes} min: ${row.task || 'Scheduled Task'}`,
-            body: bodyParts.join('\n'),
+            stage: 'pre_alarm',
+            leadMinutes,
+            startTime: row.startTime,
+            reason: reasonText,
+            title: `Pre-Alarm (${leadMinutes}m before ${timeLabel}) · ${taskTitle}`,
+            body: reasonText
+              ? `Why: ${reasonText}`
+              : `Starts in ${leadMinutes} minutes — get ready now.`,
+            url: '/?ring=1',
           });
         }
       }
 
-      if (isRowEndTimeAlarmActive(row, endTimeAlarmEnabled)) {
-        const endTriggerAtMs = getTaskTriggerTimestamp(dateKey, row.endTime, 0);
-        if (endTriggerAtMs !== null && endTriggerAtMs > now - 60_000) {
-          const timeLabel = formatTime12h(row.endTime);
-          const bodyParts = [`End Time: ${timeLabel} (${row.category})`];
-          if (row.reason.trim()) {
-            bodyParts.push(`Note: ${row.reason.trim()}`);
-          }
+      if (leadMinutes === 0 || ringAtExactStart) {
+        const exactMs = getTaskTriggerTimestamp(dKey, row.startTime, 0);
+        if (exactMs !== null && exactMs > now - 60_000) {
+          const alertKey = `${row.id}_${dKey}_${row.startTime}_exact`;
           alarms.push({
-            alertKey: `${dateKey}:${row.id}:end:${row.endTime}`,
-            triggerAtMs: endTriggerAtMs,
-            dateKey,
+            alarmId: alertKey,
+            alertKey,
+            triggerAtMs: exactMs,
+            dateKey: dKey,
             rowId: row.id,
-            alarmType: 'end',
-            task: row.task || 'Scheduled Task',
-            timeLabel,
-            title: `End Time Reached: ${row.task || 'Scheduled Task'}`,
-            body: bodyParts.join('\n'),
+            stage: 'exact_start',
+            leadMinutes: 0,
+            startTime: row.startTime,
+            reason: reasonText,
+            title: `Starts Now (${timeLabel}) · ${taskTitle}`,
+            body: reasonText || 'Your scheduled task starts right now.',
+            url: '/?ring=1',
           });
         }
       }
@@ -259,111 +430,57 @@ export function buildUpcomingPushAlarms(
   return alarms;
 }
 
-export async function syncAlarmsToPushServer(
-  alarms: SyncPushAlarmPayload[]
+export async function syncAlarmsToBackend(
+  alarms: BackendAlarmPayload[]
 ): Promise<{ synced: number } | null> {
   if (!isWebPushSupported()) return null;
-  let session = loadWebPushSession();
-  if (!session) return null;
+  if (Notification.permission !== 'granted') return null;
 
-  const postSync = (activeSession: WebPushSession) =>
-    fetch('/api/push/sync', {
+  let meta = loadPushMeta();
+  if (!meta) {
+    const syncRes = await syncPushSubscription({ requestPermission: false });
+    if (syncRes.status !== 'subscribed') return null;
+    meta = loadPushMeta();
+  }
+
+  try {
+    const res = await fetch(apiUrl('/api/alarms'), {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${activeSession.authToken}`,
-      },
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        deviceId: activeSession.deviceId,
+        deviceId: meta?.deviceId || '',
+        endpoint: meta?.endpoint || '',
         alarms,
       }),
     });
-
-  let res = await postSync(session);
-
-  // If the server restarted with a fresh in-memory store/ephemeral VAPID key, transparently re-subscribe once
-  if (res.status === 401 && Notification.permission === 'granted') {
-    try {
-      session = await subscribeToBackgroundPush();
-      res = await postSync(session);
-    } catch {
-      return null;
-    }
-  }
-
-  if (!res.ok) return null;
-  return (await res.json()) as { synced: number };
-}
-
-export async function sendBackgroundPushTest(
-  leadMinutes: LeadMinutesOption,
-  dateKey?: string,
-  rowId?: string
-): Promise<void> {
-  let session = loadWebPushSession();
-  if (!session) {
-    session = await subscribeToBackgroundPush();
-  }
-
-  const postTest = (activeSession: WebPushSession) =>
-    fetch('/api/push/test', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${activeSession.authToken}`,
-      },
-      body: JSON.stringify({
-        deviceId: activeSession.deviceId,
-        leadMinutes,
-        dateKey,
-        rowId,
-      }),
-    });
-
-  let res = await postTest(session);
-  if (res.status === 401 && Notification.permission === 'granted') {
-    session = await subscribeToBackgroundPush();
-    res = await postTest(session);
-  }
-
-  if (!res.ok) {
-    const errBody = (await res.json().catch(() => ({}))) as { error?: string };
-    throw new Error(errBody.error || 'Background push test failed.');
-  }
-}
-
-export async function sendCelebrationPush(
-  dateKey: string,
-  totalTasks: number,
-  streakDays: number
-): Promise<boolean> {
-  if (!isWebPushSupported()) return false;
-  let session = loadWebPushSession();
-  if (!session) return false;
-
-  const postCelebrate = (activeSession: WebPushSession) =>
-    fetch('/api/push/celebrate', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${activeSession.authToken}`,
-      },
-      body: JSON.stringify({
-        deviceId: activeSession.deviceId,
-        dateKey,
-        totalTasks,
-        streakDays,
-      }),
-    });
-
-  try {
-    let res = await postCelebrate(session);
-    if (res.status === 401 && Notification.permission === 'granted') {
-      session = await subscribeToBackgroundPush();
-      res = await postCelebrate(session);
-    }
-    return res.ok;
+    return await parseJsonResponse<{ synced: number }>(res, 'Failed to sync alarms');
   } catch {
-    return false;
+    return null;
   }
+}
+
+export async function sendTestPushNotification(): Promise<{ sent: number }> {
+  const syncRes = await syncPushSubscription({ requestPermission: true });
+  if (syncRes.status !== 'subscribed') {
+    throw new Error(syncRes.error || 'Could not enable push notifications.');
+  }
+
+  const registration = await navigator.serviceWorker.ready;
+  const sub = await registration.pushManager.getSubscription();
+  const meta = loadPushMeta();
+
+  const res = await fetch(apiUrl('/api/test-push'), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      deviceId: meta?.deviceId || syncRes.deviceId || '',
+      subscription: sub ? sub.toJSON() : undefined,
+      title: 'DayGrid Lock-Screen Alarm Test',
+      body: 'Tap this notification to open DayGrid and ring the alarm siren!',
+      url: '/?ring=1',
+      alarmId: 'test-push',
+    }),
+  });
+
+  return parseJsonResponse<{ sent: number }>(res, 'Test push failed');
 }
