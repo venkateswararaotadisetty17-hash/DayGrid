@@ -10,6 +10,7 @@ import {
   Moon,
   Plus,
   Search,
+  Settings,
   Sun,
   Upload,
 } from 'lucide-react';
@@ -25,6 +26,8 @@ interface AnalyticsHeaderProps {
   showFilterBar: boolean;
   onToggleFilterBar: () => void;
   onOpenAlarmSettings: () => void;
+  onOpenSettings: () => void;
+  pushConnected?: boolean;
   onOpenMonthlyOverview: () => void;
   onToggleTheme: () => void;
   onQuickAddRow: () => void;
@@ -45,6 +48,8 @@ export function AnalyticsHeader({
   showFilterBar,
   onToggleFilterBar,
   onOpenAlarmSettings,
+  onOpenSettings,
+  pushConnected = false,
   onOpenMonthlyOverview,
   onToggleTheme,
   onQuickAddRow,
@@ -282,6 +287,23 @@ export function AnalyticsHeader({
             className="sr-only"
             aria-label="Import JSON backup file"
           />
+
+          {/* Settings Gear Button (Push Diagnostics, Closed-App Test & App Reload) */}
+          <button
+            type="button"
+            onClick={onOpenSettings}
+            aria-label="Open app settings and push diagnostics"
+            title="Settings, Push Status & App Refresh"
+            className="relative inline-flex items-center justify-center w-7 h-7 sm:w-9 sm:h-9 rounded-xl text-slate-600 dark:text-slate-300 hover:bg-slate-200/60 dark:hover:bg-slate-800 transition-colors duration-150 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600"
+          >
+            <Settings className="w-[16px] h-[16px] sm:w-[18px] sm:h-[18px]" />
+            <span
+              aria-hidden="true"
+              className={`absolute top-1 right-1 sm:top-1.5 sm:right-1.5 w-2 h-2 rounded-full ring-2 ring-[#F8FAFC] dark:ring-[#0B0F17] ${
+                pushConnected ? 'bg-emerald-500' : 'bg-amber-500'
+              }`}
+            />
+          </button>
 
           {/* Dark / Light Mode Toggle */}
           <button

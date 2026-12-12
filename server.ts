@@ -748,7 +748,7 @@ async function runPushDispatchCycle(): Promise<void> {
       const pushPayload = {
         type: 'TASK_ALARM',
         alertKey: alarm.alertKey,
-        tag: `daygrid-alarm-${alarm.rowId || reminderHash.slice(0, 12)}`,
+        tag: 'daygrid-alarm',
         dateKey: alarm.dateKey,
         rowId: alarm.rowId,
         alarmType: alarm.alarmType,
@@ -756,7 +756,7 @@ async function runPushDispatchCycle(): Promise<void> {
         timeLabel: alarmTimeLabel,
         title: `⏰ DayGrid Alarm: ${alarmTitle}`,
         body: `Scheduled for ${alarmTimeLabel} — Tap to Stop Alarm`,
-        url: `/?alarm=1&title=${encodeURIComponent(alarmTitle)}&time=${encodeURIComponent(alarmTimeLabel)}&date=${encodeURIComponent(alarm.dateKey)}&taskId=${encodeURIComponent(alarm.rowId)}`,
+        url: `/?ring=1&alarm=1&title=${encodeURIComponent(alarmTitle)}&time=${encodeURIComponent(alarmTimeLabel)}&date=${encodeURIComponent(alarm.dateKey)}&taskId=${encodeURIComponent(alarm.rowId)}`,
         sentAt: now,
       };
 
@@ -823,21 +823,27 @@ async function startServer(): Promise<void> {
     });
   });
 
-  app.post('/api/push/subscribe', (req: Request, res: Response) => {
+  const handleSubscribe = (req: Request, res: Response) => {
     const body = req.body as
       | {
           subscription?: unknown;
+          endpoint?: unknown;
+          keys?: unknown;
           timezone?: unknown;
           timezoneOffsetMinutes?: unknown;
         }
       | undefined;
 
-    if (!body || !isValidSubscriptionPayload(body.subscription)) {
+    // Support both { subscription: PushSubscription, ... } and direct PushSubscription JSON body
+    const candidateSubscription =
+      body && body.subscription !== undefined ? body.subscription : body;
+
+    if (!body || !isValidSubscriptionPayload(candidateSubscription)) {
       res.status(400).json({ error: 'Invalid or unsupported push subscription endpoint.' });
       return;
     }
 
-    const validatedSubscription: PushSubscription = body.subscription;
+    const validatedSubscription: PushSubscription = candidateSubscription;
     const timezone = sanitizeTimezone(body.timezone);
     const timezoneOffsetMinutes = sanitizeTimezoneOffset(body.timezoneOffsetMinutes);
 
@@ -892,7 +898,10 @@ async function startServer(): Promise<void> {
       vapidPublicKey: vapid.publicKey,
       timezone,
     });
-  });
+  };
+
+  app.post('/api/push/subscribe', handleSubscribe);
+  app.post('/api/subscribe', handleSubscribe);
 
   // Primary task & reminder sync endpoint (accepts tasks + leadTimeMinutes/reminderMode + date + precomputed alarms with triggerAtUtcMs)
   app.post('/api/push/sync-tasks', (req: Request, res: Response) => {
@@ -1109,12 +1118,12 @@ async function startServer(): Promise<void> {
       void sendWebPush(targetDeviceId, currentRecord, {
         type: 'TEST_PUSH',
         alertKey: `test-closed:${Date.now()}`,
-        tag: `daygrid-alarm-test-${Date.now()}`,
+        tag: 'daygrid-alarm',
         task: testTitle,
         timeLabel: fireTimeLabel,
         title: `⏰ DayGrid Alarm: ${testTitle}`,
-        body: `Scheduled for ${fireTimeLabel} — Tap to Stop Alarm`,
-        url: `/?alarm=1&title=${encodeURIComponent(testTitle)}&time=${encodeURIComponent(fireTimeLabel)}`,
+        body: `Scheduled for ${fireTimeLabel} — Tap to Open & Ring Alarm`,
+        url: `/?ring=1&alarm=1&title=${encodeURIComponent(testTitle)}&time=${encodeURIComponent(fireTimeLabel)}`,
         sentAt: Date.now(),
       });
     }, delayMs);

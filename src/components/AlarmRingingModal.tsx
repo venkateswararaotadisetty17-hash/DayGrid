@@ -65,7 +65,7 @@ export function AlarmRingingModal({
           <div className="flex flex-wrap items-center justify-center gap-2">
             <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-white/20 text-[11px] font-extrabold tracking-widest uppercase text-white">
               <span className="w-2 h-2 rounded-full bg-white animate-pulse" aria-hidden="true" />
-              TIMER ALARM RINGING
+              ALARM RINGING — TAP TO STOP
             </span>
             <span className="text-[11px] font-semibold tracking-wider uppercase text-red-100">
               {subBadge}

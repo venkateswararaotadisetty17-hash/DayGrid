@@ -378,6 +378,43 @@ class HighOutputBrowserAlarmEngine {
     }
   }
 
+  /**
+   * Resumes AudioContext inside a user gesture and plays a brief, soft two-note
+   * confirmation chime so the user knows alarm audio is unlocked and ready.
+   */
+  public async unlockAudioWithChime(): Promise<boolean> {
+    const unlocked = await this.unlockAudio();
+    const ctx = this.ctx;
+    if (!unlocked || !ctx) return false;
+
+    try {
+      const now = ctx.currentTime;
+      const notes = [
+        { freq: 659.25, start: now, duration: 0.14 }, // E5
+        { freq: 880.0, start: now + 0.11, duration: 0.22 }, // A5
+      ];
+
+      for (const note of notes) {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(note.freq, note.start);
+
+        gain.gain.setValueAtTime(0.0001, note.start);
+        gain.gain.linearRampToValueAtTime(0.16, note.start + 0.015);
+        gain.gain.exponentialRampToValueAtTime(0.0001, note.start + note.duration);
+
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(note.start);
+        osc.stop(note.start + note.duration + 0.02);
+      }
+      return true;
+    } catch {
+      return unlocked;
+    }
+  }
+
   public attachGlobalUnlock(): () => void {
     if (typeof window === 'undefined' || this.unlockListenersAttached) {
       return () => undefined;
@@ -627,6 +664,10 @@ export function unlockAlarmAudio(): Promise<boolean> {
 
 export function unlockAudio(): Promise<boolean> {
   return BrowserAlarmEngine.unlockAudio();
+}
+
+export function unlockAudioWithChime(): Promise<boolean> {
+  return BrowserAlarmEngine.unlockAudioWithChime();
 }
 
 export function isAlarmRinging(): boolean {

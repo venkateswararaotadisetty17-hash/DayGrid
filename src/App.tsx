@@ -2,12 +2,15 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlarmRingingModal } from './components/AlarmRingingModal';
 import { AlarmSettingsModal } from './components/AlarmSettingsModal';
 import { AnalyticsHeader } from './components/AnalyticsHeader';
+import { BlockedPermissionGuideModal } from './components/BlockedPermissionGuideModal';
 import { CompletionCelebration } from './components/CompletionCelebration';
 import { DateToolbar } from './components/DateToolbar';
 import { MobileBottomNav } from './components/MobileBottomNav';
 import { MonthlyOverviewModal } from './components/MonthlyOverviewModal';
 import { OfflineIndicator } from './components/OfflineIndicator';
+import { PermissionsSetupModal } from './components/PermissionsSetupModal';
 import { ScheduleGrid } from './components/ScheduleGrid';
+import { SettingsModal } from './components/SettingsModal';
 import { ToastNotice } from './components/ToastNotice';
 import {
   ActiveAlarmAlert,
@@ -44,6 +47,7 @@ import {
   mapRingtoneIdToLoudTone,
   setSelectedLoudTone,
   unlockAudio,
+  unlockAudioWithChime,
 } from './lib/alarmAudio';
 import {
   fireBrowserAlarmNotification,
@@ -54,12 +58,17 @@ import {
   buildUpcomingPushAlarms,
   checkBackgroundPushStatus,
   ensurePushSubscription,
+  hasUserOptedOutOfPush,
+  isRunningInPreviewIframe,
   isWebPushSupported,
   loadWebPushSession,
+  resetAndResubscribePush,
+  resetCachesAndReloadApp,
   sendCelebrationPush,
   sendClosedAppTestAlarm,
   subscribeToBackgroundPush,
   syncTasksToPushServer,
+  unsubscribeFromBackgroundPush,
 } from './lib/pushNotifications';
 import { onServiceWorkerUpdated } from './lib/swUpdate';
 import {
@@ -155,6 +164,27 @@ export default function App() {
   const prevCompletionRef = useRef<{ dateKey: string; isComplete: boolean } | null>(null);
 
   // Modals
+  const isPreviewIframe = useMemo(() => isRunningInPreviewIframe(), []);
+  const [isPermissionsSetupOpen, setIsPermissionsSetupOpen] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    try {
+      const params = new URLSearchParams(window.location.search);
+      if (params.get('ring') === '1' || params.get('alarm') === '1') {
+        return false;
+      }
+      if (sessionStorage.getItem('daygrid:permissions_prompt_dismissed') === '1') {
+        return false;
+      }
+    } catch {
+      // Ignore storage restrictions
+    }
+    const perm = getInitialNotificationPermission();
+    const audioReady = isAudioUnlocked() || BrowserAlarmEngine.isAudioUnlocked();
+    return perm !== 'granted' || !audioReady;
+  });
+  const [isBlockedGuideOpen, setIsBlockedGuideOpen] = useState(false);
+  const [unlockingAudioBusy, setUnlockingAudioBusy] = useState(false);
+  const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [isAlarmSettingsOpen, setIsAlarmSettingsOpen] = useState(false);
   const [isMonthlyOverviewOpen, setIsMonthlyOverviewOpen] = useState(false);
 
@@ -304,9 +334,10 @@ export default function App() {
     endTimeAlarmEnabled,
   ]);
 
-  // Handle ?alarm=1&title=... auto-ring on launch AND deep-link ?date=...&taskId=... from push notifications
-  useEffect(() => {
+  // Handle ?ring=1 / ?alarm=1 auto-ring on launch AND window focus/visibilitychange, plus deep-link ?date=...&taskId=...
+  const checkAlarmUrlTrigger = useCallback(() => {
     const params = new URLSearchParams(window.location.search);
+    const ringFlag = params.get('ring');
     const alarmFlag = params.get('alarm');
     const paramTitle = params.get('title')?.trim().slice(0, 140) || '';
     const paramTime = params.get('time')?.trim().slice(0, 32) || '';
@@ -317,7 +348,7 @@ export default function App() {
       focusAndHighlightTask(paramDate, paramTaskId);
     }
 
-    if (alarmFlag === '1') {
+    if (ringFlag === '1' || alarmFlag === '1') {
       const resolvedTitle = paramTitle || 'DayGrid Routine Alarm';
       const resolvedDate =
         paramDate && /^\d{4}-\d{2}-\d{2}$/.test(paramDate) ? paramDate : getTodayKey();
@@ -326,24 +357,28 @@ export default function App() {
         paramTaskId && resolvedDate
           ? loadDaySchedule(resolvedDate).find((r) => r.id === paramTaskId)
           : undefined;
+      const resolvedTime =
+        paramTime || (matchedRow?.startTime ? formatTime12h(matchedRow.startTime) : '');
 
       setIsAlarmSettingsOpen(false);
+      setIsSettingsOpen(false);
+      setIsPermissionsSetupOpen(false);
+      setIsBlockedGuideOpen(false);
       setActiveAlarm({
         alertKey: `push-launch:${Date.now()}`,
         dateKey: resolvedDate,
         rowId: resolvedRowId,
         task: matchedRow?.task || resolvedTitle,
         startTime: matchedRow?.startTime || '',
-        timeLabel:
-          paramTime || (matchedRow?.startTime ? formatTime12h(matchedRow.startTime) : ''),
+        timeLabel: resolvedTime,
         reason: matchedRow?.reason || '',
         leadMinutes,
         ringtoneName: activeRingtoneName,
       });
 
-      void AlarmEngine.startAlarm(
+      void BrowserAlarmEngine.startAlarm(
         matchedRow?.task || resolvedTitle,
-        paramTime || (matchedRow?.startTime ? formatTime12h(matchedRow.startTime) : ''),
+        resolvedTime,
         {
           ringtoneId: activeRingtoneId,
           volume: alarmVolume,
@@ -356,9 +391,32 @@ export default function App() {
     } else if (paramDate && paramTaskId && /^\d{4}-\d{2}-\d{2}$/.test(paramDate)) {
       window.history.replaceState({}, '', '/');
     }
-    // Run once on initial launch
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [
+    activeRingtoneId,
+    activeRingtoneName,
+    alarmLoop,
+    alarmVolume,
+    focusAndHighlightTask,
+    leadMinutes,
+  ]);
+
+  useEffect(() => {
+    checkAlarmUrlTrigger();
+
+    const handleFocus = () => checkAlarmUrlTrigger();
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        checkAlarmUrlTrigger();
+      }
+    };
+
+    window.addEventListener('focus', handleFocus);
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => {
+      window.removeEventListener('focus', handleFocus);
+      document.removeEventListener('visibilitychange', handleVisibility);
+    };
+  }, [checkAlarmUrlTrigger]);
 
   const refreshPushDiagnostics = useCallback(async () => {
     const status = await checkBackgroundPushStatus();
@@ -367,17 +425,19 @@ export default function App() {
     if (typeof Notification !== 'undefined') {
       setNotificationPermission(Notification.permission);
     }
+    setAudioUnlocked(isAudioUnlocked() || BrowserAlarmEngine.isAudioUnlocked());
   }, []);
 
-  // Refresh live Background Push diagnostics on mount and whenever Alarm Settings opens
+  // Refresh live Background Push & Audio permission states on mount and whenever Settings or Alarm Settings opens
   useEffect(() => {
     void refreshPushDiagnostics();
-  }, [refreshPushDiagnostics, isAlarmSettingsOpen, pushSessionVersion]);
+  }, [refreshPushDiagnostics, isAlarmSettingsOpen, isSettingsOpen, pushSessionVersion]);
 
-  // Automatically subscribe & register timezone whenever browser notifications are granted
+  // Automatically subscribe & register timezone whenever browser notifications are granted (unless user toggled OFF)
   useEffect(() => {
     if (!isWebPushSupported()) return;
     if (notificationPermission !== 'granted') return;
+    if (hasUserOptedOutOfPush()) return;
 
     let cancelled = false;
     void ensurePushSubscription(false)
@@ -1172,6 +1232,186 @@ export default function App() {
     showToast,
   ]);
 
+  const handleDismissPermissionsSetup = useCallback(() => {
+    setIsPermissionsSetupOpen(false);
+    try {
+      sessionStorage.setItem('daygrid:permissions_prompt_dismissed', '1');
+    } catch {
+      // Ignore storage restrictions
+    }
+  }, []);
+
+  const handleUnlockAudioFromSetup = useCallback(async () => {
+    if (unlockingAudioBusy) return;
+    setUnlockingAudioBusy(true);
+    try {
+      const [engineOk, legacyOk] = await Promise.all([
+        unlockAudioWithChime(),
+        unlockAlarmAudio(),
+      ]);
+      if (engineOk || legacyOk) {
+        setAudioUnlocked(true);
+        showToast('Alarm sound unlocked & ready ✓', { tone: 'success' });
+      } else {
+        showToast('Tap once more to unlock browser audio playback.', {
+          tone: 'neutral',
+        });
+      }
+    } finally {
+      setUnlockingAudioBusy(false);
+    }
+  }, [showToast, unlockingAudioBusy]);
+
+  const handleResetPushNotifications = useCallback(async () => {
+    if (fixingPush) return;
+
+    // Always unlock Web Audio right inside the user tap gesture
+    void Promise.all([unlockAudio(), unlockAlarmAudio()]).then(([a, b]) => {
+      if (a || b) setAudioUnlocked(true);
+    });
+
+    if (isPreviewIframe) {
+      await refreshPushDiagnostics();
+      showToast(
+        'Preview Mode: Open live site (www.daygrid.site) to grant push & alarm permissions.',
+        { tone: 'neutral' }
+      );
+      return;
+    }
+
+    if (typeof Notification !== 'undefined' && Notification.permission === 'denied') {
+      setNotificationPermission('denied');
+      setIsBlockedGuideOpen(true);
+      return;
+    }
+
+    setFixingPush(true);
+    try {
+      await resetAndResubscribePush();
+      const livePerm =
+        typeof Notification !== 'undefined' ? Notification.permission : 'unsupported';
+      setNotificationPermission(livePerm);
+      setBackgroundPushEnabled(true);
+      setAlarmEnabled(true);
+      setPushSessionVersion((v) => v + 1);
+
+      const todayKey = getTodayKey();
+      const todayRows = dateKey === todayKey ? rows : loadDaySchedule(todayKey);
+      const alarms = buildUpcomingPushAlarms(
+        (dKey) => (dKey === dateKey ? rows : loadDaySchedule(dKey)),
+        leadMinutes,
+        true,
+        endTimeAlarmEnabled,
+        snoozedRef.current
+      );
+      await syncTasksToPushServer({
+        tasks: todayRows,
+        leadTimeMinutes: leadMinutes,
+        reminderMode: `${leadMinutes}m`,
+        date: todayKey,
+        alarmEnabled: true,
+        endTimeAlarmEnabled,
+        alarms,
+      });
+
+      await refreshPushDiagnostics();
+      showToast('Connected ✓ Push notifications & alarm audio are ready!', {
+        tone: 'success',
+      });
+    } catch (err) {
+      const livePerm =
+        typeof Notification !== 'undefined' ? Notification.permission : 'unsupported';
+      setNotificationPermission(livePerm);
+      await refreshPushDiagnostics();
+      if (livePerm === 'denied') {
+        setIsBlockedGuideOpen(true);
+      } else {
+        showToast(
+          err instanceof Error
+            ? err.message
+            : 'Could not enable or reset push notifications.',
+          { tone: 'error' }
+        );
+      }
+    } finally {
+      setFixingPush(false);
+    }
+  }, [
+    dateKey,
+    endTimeAlarmEnabled,
+    fixingPush,
+    isPreviewIframe,
+    leadMinutes,
+    refreshPushDiagnostics,
+    rows,
+    showToast,
+  ]);
+
+  const handleRecheckBlockedPermission = useCallback(async () => {
+    const livePerm =
+      typeof Notification !== 'undefined' ? Notification.permission : 'unsupported';
+    setNotificationPermission(livePerm);
+    if (livePerm === 'denied') {
+      showToast(
+        'Still blocked in browser. Tap the Lock/Site Settings icon in the address bar, set Notifications to Allow, then tap again.',
+        { tone: 'neutral' }
+      );
+      return;
+    }
+    setIsBlockedGuideOpen(false);
+    await handleResetPushNotifications();
+  }, [handleResetPushNotifications, showToast]);
+
+  const handleToggleNotificationsPush = useCallback(
+    async (nextOn: boolean) => {
+      if (nextOn) {
+        await handleResetPushNotifications();
+        return;
+      }
+
+      if (fixingPush) return;
+      setFixingPush(true);
+      try {
+        await unsubscribeFromBackgroundPush();
+        setBackgroundPushEnabled(false);
+        await refreshPushDiagnostics();
+        showToast('Lock-screen push notifications turned off.', { tone: 'neutral' });
+      } finally {
+        setFixingPush(false);
+      }
+    },
+    [fixingPush, handleResetPushNotifications, refreshPushDiagnostics, showToast]
+  );
+
+  const handleToggleAlarmAudio = useCallback(
+    async (nextOn: boolean) => {
+      if (nextOn) {
+        const [engineOk, legacyOk] = await Promise.all([
+          unlockAudioWithChime(),
+          unlockAlarmAudio(),
+        ]);
+        const unlocked = engineOk || legacyOk;
+        setAudioUnlocked(unlocked);
+        setAlarmEnabled(true);
+        saveNotificationsEnabled(true);
+        showToast(
+          unlocked
+            ? 'Audio permission active ✓ Alarm sound unlocked!'
+            : 'Alarm enabled — tap anywhere to finish unlocking browser audio.',
+          { tone: unlocked ? 'success' : 'neutral' }
+        );
+      } else {
+        BrowserAlarmEngine.stopAlarm();
+        stopLoudAlarm();
+        setActiveAlarm(null);
+        setAlarmEnabled(false);
+        saveNotificationsEnabled(false);
+        showToast('Alarm sound alerts paused.', { tone: 'neutral' });
+      }
+    },
+    [showToast]
+  );
+
   const handleTestClosedAppAlarm = useCallback(async () => {
     if (testPushBusy) return;
     if (!isWebPushSupported()) {
@@ -1404,7 +1644,15 @@ export default function App() {
   // Global keyboard shortcuts (Alt+N add row, Alt+Left / Alt+Right navigate dates)
   useEffect(() => {
     const onGlobalKeyDown = (e: KeyboardEvent) => {
-      if (isAlarmSettingsOpen || isMonthlyOverviewOpen) return;
+      if (
+        isAlarmSettingsOpen ||
+        isSettingsOpen ||
+        isMonthlyOverviewOpen ||
+        isPermissionsSetupOpen ||
+        isBlockedGuideOpen
+      ) {
+        return;
+      }
       if (e.altKey && !e.ctrlKey && !e.metaKey) {
         const key = e.key.toLowerCase();
         if (key === 'n') {
@@ -1426,7 +1674,10 @@ export default function App() {
     handleAddRow,
     handleChangeDate,
     isAlarmSettingsOpen,
+    isSettingsOpen,
     isMonthlyOverviewOpen,
+    isPermissionsSetupOpen,
+    isBlockedGuideOpen,
   ]);
 
   // Compute earliest upcoming alarm across Today, Tomorrow, and Snoozed queue
@@ -1649,8 +1900,10 @@ export default function App() {
         leadMinutes={leadMinutes}
         totalRows={rows.length}
         showFilterBar={showFilterBar}
+        pushConnected={pushStatus.connected}
         onToggleFilterBar={() => setShowFilterBar((prev) => !prev)}
         onOpenAlarmSettings={() => setIsAlarmSettingsOpen(true)}
+        onOpenSettings={() => setIsSettingsOpen(true)}
         onOpenMonthlyOverview={() => setIsMonthlyOverviewOpen(true)}
         onToggleTheme={() => setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'))}
         onQuickAddRow={() => handleAddRow('task')}
@@ -1757,6 +2010,50 @@ export default function App() {
         fixingPush={fixingPush}
         onFixBackgroundPush={() => void handleFixBackgroundPush()}
         testPushBusy={testPushBusy}
+      />
+
+      {/* App Settings, Push Diagnostics & PWA Reset Modal (opened from Settings Gear Button) */}
+      <SettingsModal
+        isOpen={isSettingsOpen}
+        onClose={() => setIsSettingsOpen(false)}
+        isPreviewIframe={isPreviewIframe}
+        notificationPermission={notificationPermission}
+        alarmEnabled={alarmEnabled}
+        audioUnlocked={audioUnlocked}
+        pushStatus={pushStatus}
+        fixingPush={fixingPush}
+        testPushBusy={testPushBusy}
+        onToggleNotificationsPush={(nextOn) => void handleToggleNotificationsPush(nextOn)}
+        onToggleAlarmAudio={(nextOn) => void handleToggleAlarmAudio(nextOn)}
+        onResetPushNotifications={() => void handleResetPushNotifications()}
+        onTestClosedAppAlarm={() => void handleTestClosedAppAlarm()}
+        onResetAndReloadApp={resetCachesAndReloadApp}
+        onOpenAlarmSettings={() => setIsAlarmSettingsOpen(true)}
+        onOpenPermissionsSetup={() => setIsPermissionsSetupOpen(true)}
+        onOpenBlockedGuide={() => setIsBlockedGuideOpen(true)}
+      />
+
+      {/* Automatic 2-Step Permissions & Alarm Audio Setup Prompt */}
+      <PermissionsSetupModal
+        isOpen={isPermissionsSetupOpen && !activeAlarm && !isSettingsOpen && !isAlarmSettingsOpen}
+        onDismiss={handleDismissPermissionsSetup}
+        isPreviewIframe={isPreviewIframe}
+        notificationPermission={notificationPermission}
+        pushStatus={pushStatus}
+        audioUnlocked={audioUnlocked}
+        busyNotifications={fixingPush}
+        busyAudio={unlockingAudioBusy}
+        onAllowNotifications={() => void handleResetPushNotifications()}
+        onUnlockAlarmAudio={() => void handleUnlockAudioFromSetup()}
+        onOpenBlockedGuide={() => setIsBlockedGuideOpen(true)}
+      />
+
+      {/* Step-by-Step Chrome & Android Blocked Permission / Battery Guide */}
+      <BlockedPermissionGuideModal
+        isOpen={isBlockedGuideOpen}
+        onClose={() => setIsBlockedGuideOpen(false)}
+        onRecheckPermission={() => void handleRecheckBlockedPermission()}
+        checking={fixingPush}
       />
 
       {/* Interactive Monthly Calendar Overview Modal */}

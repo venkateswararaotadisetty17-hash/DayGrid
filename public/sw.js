@@ -1,7 +1,7 @@
 /* DayGrid Service Worker — Auto-Updating App Shell + Web Push (VAPID) */
 const CACHE_NAME =
   'daygrid-shell-' +
-  (self.__WB_MANIFEST_VERSION || '2026-12-11-r6');
+  (self.__WB_MANIFEST_VERSION || '2026-12-11-r7');
 const IDB_NAME = 'DaySheetOfflineDB';
 const IDB_VERSION = 2;
 const STORE_SCHEDULES = 'schedules';
@@ -445,32 +445,29 @@ self.addEventListener('push', (event) => {
   const alarmTitle = payload.task || payload.title || '⏰ DayGrid Alarm';
   const defaultAlarmUrl = isCelebration
     ? '/'
-    : `/?alarm=1&title=${encodeURIComponent(alarmTitle)}${
+    : `/?ring=1&title=${encodeURIComponent(alarmTitle)}${
         payload.timeLabel ? `&time=${encodeURIComponent(payload.timeLabel)}` : ''
       }`;
   const safeUrl =
     typeof payload.url === 'string' && payload.url.startsWith('/')
       ? payload.url
       : defaultAlarmUrl;
-  const hasTaskTarget = Boolean(payload.dateKey && payload.rowId);
 
   const options = {
     body: payload.body || 'Your scheduled task is starting now!',
     icon: '/icon-192.png',
     badge: '/icon-192.png',
-    tag:
-      payload.tag ||
-      (isCelebration
-        ? `daysheet-celebration:${payload.dateKey || 'today'}`
-        : 'daygrid-alarm-' + Date.now()),
+    tag: isCelebration
+      ? `daysheet-celebration:${payload.dateKey || 'today'}`
+      : 'daygrid-alarm',
     renotify: true,
     requireInteraction: !isCelebration,
     silent: false,
     vibrate: isCelebration
       ? [200, 100, 200, 100, 400]
-      : [600, 200, 600, 200, 600, 200, 600],
+      : [500, 250, 500, 250, 500, 250, 500],
     data: {
-      url: safeUrl || '/?alarm=1',
+      url: safeUrl || '/?ring=1',
       title: alarmTitle,
       timeLabel: payload.timeLabel || '',
       dateKey: payload.dateKey,
@@ -480,12 +477,10 @@ self.addEventListener('push', (event) => {
     },
     actions: isCelebration
       ? [{ action: 'open', title: 'Open DayGrid' }]
-      : hasTaskTarget
-        ? [
-            { action: 'open', title: 'Stop / Open Alarm' },
-            { action: 'snooze', title: 'Snooze 5m' },
-          ]
-        : [{ action: 'open', title: 'Stop / Open Alarm' }],
+      : [
+          { action: 'open', title: 'Open & Ring Alarm' },
+          { action: 'dismiss', title: 'Dismiss' },
+        ],
   };
 
   const notifyTask = self.registration.showNotification(
@@ -554,6 +549,26 @@ self.addEventListener('notificationclick', (event) => {
   const payload = notification.data || {};
   notification.close();
 
+  if (event.action === 'dismiss') {
+    event.waitUntil(
+      self.clients
+        .matchAll({ type: 'window', includeUncontrolled: true })
+        .then((windowClients) => {
+          windowClients.forEach((client) => {
+            client.postMessage({
+              type: 'BROWSER_ALARM_ACTION',
+              action: 'stop',
+              title: payload.title || 'DayGrid Alarm',
+              dateKey: payload.dateKey,
+              rowId: payload.rowId,
+              alertKey: payload.alertKey,
+            });
+          });
+        })
+    );
+    return;
+  }
+
   if (event.action === 'mark-done' && payload.dateKey && payload.rowId) {
     event.waitUntil(markTaskDoneInIDB(payload.dateKey, payload.rowId));
     return;
@@ -601,7 +616,9 @@ self.addEventListener('notificationclick', (event) => {
       ? payload.url
       : isCelebration
         ? '/'
-        : `/?alarm=1&title=${encodeURIComponent(payload.title || 'DayGrid Alarm')}`;
+        : `/?ring=1&title=${encodeURIComponent(payload.title || 'DayGrid Alarm')}${
+            payload.timeLabel ? `&time=${encodeURIComponent(payload.timeLabel)}` : ''
+          }`;
 
   event.waitUntil(
     self.clients
@@ -634,7 +651,7 @@ self.addEventListener('notificationclick', (event) => {
             }
           }
         }
-        return self.clients.openWindow(targetUrl || '/?alarm=1');
+        return self.clients.openWindow(targetUrl || '/?ring=1');
       })
   );
 });

@@ -59,6 +59,19 @@ export function isWebPushSupported(): boolean {
   );
 }
 
+/**
+ * Safely detects if DayGrid is running inside a cross-origin preview iframe
+ * (such as AI Studio preview) where browsers block Notification.requestPermission().
+ */
+export function isRunningInPreviewIframe(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    return window.self !== window.top;
+  } catch {
+    return true;
+  }
+}
+
 export function hasUserOptedOutOfPush(): boolean {
   try {
     return localStorage.getItem(PUSH_OPT_OUT_KEY) === 'true';
@@ -166,7 +179,7 @@ async function registerSubscriptionWithServer(
 
   const { timezone, timezoneOffsetMinutes } = getClientTimezone();
 
-  const res = await fetch('/api/push/subscribe', {
+  const res = await fetch('/api/subscribe', {
     method: 'POST',
     headers,
     body: JSON.stringify({
@@ -206,9 +219,10 @@ let inFlightSubscribePromise: Promise<WebPushSession> | null = null;
  * Deduplicates concurrent calls so parallel subscribe requests can never race and overwrite tokens.
  */
 export async function ensurePushSubscription(
-  requestPermissionIfDefault = true
+  requestPermissionIfDefault = true,
+  forceReset = false
 ): Promise<WebPushSession> {
-  if (inFlightSubscribePromise) {
+  if (inFlightSubscribePromise && !forceReset) {
     return inFlightSubscribePromise;
   }
 
@@ -227,20 +241,30 @@ export async function ensurePushSubscription(
 
     setUserOptOutOfPush(false);
     const vapidPublicKey = await fetchServerVapidKey();
-    const existingReg = await navigator.serviceWorker.getRegistration('/');
+    let existingReg = await navigator.serviceWorker.getRegistration('/');
     if (!existingReg) {
-      await navigator.serviceWorker.register('/sw.js', {
+      existingReg = await navigator.serviceWorker.register('/sw.js', {
         scope: '/',
         updateViaCache: 'none',
       });
+    } else {
+      await existingReg.update().catch(() => undefined);
     }
+
     const registration = await navigator.serviceWorker.ready;
     const existingSession = loadWebPushSession();
 
     let subscription = await registration.pushManager.getSubscription();
-    if (subscription && existingSession && existingSession.vapidPublicKey !== vapidPublicKey) {
+    if (
+      subscription &&
+      (forceReset ||
+        (existingSession && existingSession.vapidPublicKey !== vapidPublicKey))
+    ) {
       await subscription.unsubscribe().catch(() => undefined);
       subscription = null;
+      if (forceReset) {
+        saveWebPushSession(null);
+      }
     }
 
     if (!subscription) {
@@ -250,7 +274,10 @@ export async function ensurePushSubscription(
       });
     }
 
-    return registerSubscriptionWithServer(subscription, existingSession?.authToken);
+    return registerSubscriptionWithServer(
+      subscription,
+      forceReset ? undefined : existingSession?.authToken
+    );
   };
 
   inFlightSubscribePromise = run().finally(() => {
@@ -261,7 +288,37 @@ export async function ensurePushSubscription(
 
 export async function subscribeToBackgroundPush(): Promise<WebPushSession> {
   setUserOptOutOfPush(false);
-  return ensurePushSubscription(true);
+  return ensurePushSubscription(true, false);
+}
+
+/**
+ * Unsubscribes any stale PushManager subscription, verifies the latest Service Worker,
+ * creates a brand-new subscription using the VAPID public key, and posts it to /api/subscribe.
+ */
+export async function resetAndResubscribePush(): Promise<WebPushSession> {
+  setUserOptOutOfPush(false);
+  return ensurePushSubscription(true, true);
+}
+
+/**
+ * Clears all stale Service Worker HTTP caches (without touching localStorage or IndexedDB schedules),
+ * triggers a Service Worker update check, and reloads the latest PWA shell.
+ */
+export async function resetCachesAndReloadApp(): Promise<void> {
+  try {
+    if (typeof window !== 'undefined' && 'caches' in window) {
+      const keys = await window.caches.keys();
+      await Promise.all(keys.map((key) => window.caches.delete(key)));
+    }
+    if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+      const registrations = await navigator.serviceWorker.getRegistrations();
+      await Promise.all(
+        registrations.map((reg) => reg.update().catch(() => undefined))
+      );
+    }
+  } finally {
+    window.location.reload();
+  }
 }
 
 export async function unsubscribeFromBackgroundPush(): Promise<void> {
