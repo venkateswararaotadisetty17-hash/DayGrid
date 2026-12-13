@@ -99,10 +99,10 @@ export function AnalyticsHeader({
     <header className="sticky top-0 z-30 pt-safe border-b border-slate-200/80 dark:border-slate-800 bg-[#F8FAFC]/95 dark:bg-[#0B0F17]/95 backdrop-blur-sm">
       <div
         ref={menuContainerRef}
-        className="max-w-[1160px] mx-auto px-2 sm:px-6 h-[52px] sm:h-14 flex items-center justify-between gap-1 sm:gap-2"
+        className="max-w-[1160px] mx-auto px-2 sm:px-6 h-[52px] sm:h-14 flex items-center justify-between gap-1.5 sm:gap-2"
       >
         {/* Left: DayGrid Brand Logo Mark + Wordmark + Soft Blue + Add Row */}
-        <div className="flex items-center gap-1.5 sm:gap-3 min-w-0">
+        <div className="flex items-center gap-1.5 sm:gap-3 shrink-0">
           <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
             <span
               className="inline-flex items-center justify-center w-7 h-7 sm:w-9 sm:h-9 rounded-lg sm:rounded-xl bg-[#2563EB] shadow-xs shrink-0"
@@ -131,7 +131,7 @@ export function AnalyticsHeader({
           </button>
         </div>
 
-        {/* Right: 1m Notification Badge, Download APK Pill, Routines Menu, Backup Menu, Dark/Light */}
+        {/* Right: 1m Notification Badge, Compact APK Pill, Routines Menu, Backup Menu, Dark/Light */}
         <div className="flex items-center gap-1 sm:gap-1.5 relative shrink-0">
           {/* Alarm & Pre-Alarm Timer Settings Button */}
           <NotificationTimerButton
@@ -155,14 +155,17 @@ export function AnalyticsHeader({
               download="DayGrid.apk"
               aria-label="Download APK"
               title="Download Android APK"
-              className="inline-flex items-center justify-center gap-1.5 h-7 sm:h-8 px-2.5 sm:px-3 rounded-full text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 active:scale-[0.98] text-white shadow-xs shadow-emerald-600/20 transition whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-600"
+              className="inline-flex items-center justify-center gap-1 sm:gap-1.5 h-7 sm:h-8 px-2 py-1 sm:px-3 rounded-full text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 active:scale-[0.98] text-white shadow-xs shadow-emerald-600/20 transition whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-600"
             >
               <Smartphone className="w-3.5 h-3.5 shrink-0" />
-              <span>Download APK</span>
+              <span className="sm:hidden">APK</span>
+              <span className="hidden sm:inline">Download APK</span>
             </a>
           )}
 
-          {/* Routines, Templates, Overview & Filter Menu */}
+          {/* Action Icon Cluster */}
+          <div className="flex items-center gap-0.5 sm:gap-1.5 shrink-0">
+            {/* Routines, Templates, Overview & Filter Menu */}
           <div className="relative">
             <button
               type="button"
@@ -327,6 +330,7 @@ export function AnalyticsHeader({
               <Moon className="w-[16px] h-[16px] sm:w-[18px] sm:h-[18px]" />
             )}
           </button>
+          </div>
         </div>
       </div>
     </header>
