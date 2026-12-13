@@ -34,7 +34,7 @@ import { InAppBrowserInfo, PushSyncStatus } from '../utils/webPushClient';
 export type AlarmSettingsTab = 'ringtones' | 'schedule';
 
 const ANDROID_APK_URL =
-  'https://github.com/venkateswararaotadisetty17-hash/DayGrid/releases/download/v1.0.0/app-debug.apk';
+  'https://github.com/venkateswararaotadisetty17-hash/DayGrid/releases/download/v1.0.0/DayGrid.apk';
 
 interface AlarmSettingsModalProps {
   isOpen: boolean;
@@ -915,26 +915,31 @@ export function AlarmSettingsModal({
               </div>
 
               {!(isNativeApp || isNativeCapacitorApp()) && (
-                <div className="rounded-2xl border border-emerald-200/80 dark:border-emerald-800/70 bg-emerald-50/70 dark:bg-emerald-950/30 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                  <div className="min-w-0">
-                    <p className="text-xs font-semibold uppercase tracking-wider text-emerald-700 dark:text-emerald-400">
-                      Native Android APK
-                    </p>
-                    <p className="text-sm font-semibold text-slate-900 dark:text-slate-100 mt-0.5">
-                      Get reliable lock-screen alarms on Android
-                    </p>
-                    <p className="text-[11px] text-slate-600 dark:text-slate-400 mt-0.5">
-                      Uses native AlarmManager &amp; foreground audio even when the app is closed.
-                    </p>
+                <div className="rounded-2xl border border-emerald-200/80 dark:border-emerald-800/70 bg-emerald-50/70 dark:bg-emerald-950/30 p-4 space-y-2.5">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <p className="text-xs font-semibold uppercase tracking-wider text-emerald-700 dark:text-emerald-400">
+                        Native Android APK
+                      </p>
+                      <p className="text-sm font-semibold text-slate-900 dark:text-slate-100 mt-0.5">
+                        Get reliable lock-screen alarms on Android
+                      </p>
+                      <p className="text-[11px] text-slate-600 dark:text-slate-400 mt-0.5">
+                        Uses native AlarmManager &amp; foreground audio even when the app is closed.
+                      </p>
+                    </div>
+                    <a
+                      href={ANDROID_APK_URL}
+                      download="DayGrid.apk"
+                      className="inline-flex items-center justify-center gap-1.5 h-10 px-4 rounded-xl text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 text-white shadow-xs transition-colors shrink-0 cursor-pointer"
+                    >
+                      <Smartphone className="w-4 h-4 shrink-0" />
+                      <span>Download Android App</span>
+                    </a>
                   </div>
-                  <a
-                    href={ANDROID_APK_URL}
-                    download="DayGrid.apk"
-                    className="inline-flex items-center justify-center gap-1.5 h-10 px-4 rounded-xl text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 text-white shadow-xs transition-colors shrink-0 cursor-pointer"
-                  >
-                    <Smartphone className="w-4 h-4 shrink-0" />
-                    <span>Download Android App</span>
-                  </a>
+                  <p className="text-[11px] text-emerald-800/85 dark:text-emerald-300/85">
+                    Signed Android release build — tap &apos;Download anyway&apos; if your browser shows a standard APK prompt.
+                  </p>
                 </div>
               )}
             </div>

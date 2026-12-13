@@ -20,7 +20,7 @@ import { isNativeCapacitorApp } from '../utils/capacitorNativeAlarm';
 import { NotificationTimerButton } from './NotificationTimerButton';
 
 const ANDROID_APK_URL =
-  'https://github.com/venkateswararaotadisetty17-hash/DayGrid/releases/download/v1.0.0/app-debug.apk';
+  'https://github.com/venkateswararaotadisetty17-hash/DayGrid/releases/download/v1.0.0/DayGrid.apk';
 
 interface AnalyticsHeaderProps {
   theme: 'light' | 'dark';
