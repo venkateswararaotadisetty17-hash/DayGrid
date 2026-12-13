@@ -18,7 +18,6 @@ import {
 import { LeadMinutesOption } from '../types/schedule';
 import { isNativeCapacitorApp } from '../utils/capacitorNativeAlarm';
 import { NotificationTimerButton } from './NotificationTimerButton';
-import { PWAInstallButton } from './PWAInstallButton';
 
 const ANDROID_APK_URL =
   'https://github.com/venkateswararaotadisetty17-hash/DayGrid/releases/download/v1.0.0/app-debug.apk';
@@ -132,7 +131,7 @@ export function AnalyticsHeader({
           </button>
         </div>
 
-        {/* Right: 1m Notification Badge, Always-Visible Install App Pill, Routines Menu, Backup Menu, Dark/Light */}
+        {/* Right: 1m Notification Badge, Download APK Pill, Routines Menu, Backup Menu, Dark/Light */}
         <div className="flex items-center gap-1 sm:gap-1.5 relative shrink-0">
           {/* Alarm & Pre-Alarm Timer Settings Button */}
           <NotificationTimerButton
@@ -149,22 +148,17 @@ export function AnalyticsHeader({
             }
           />
 
-          {/* Always-Visible Install App Pill Button (auto-hides only in standalone installed mode) */}
-          <PWAInstallButton />
-
           {/* Download Native Android APK Button (hidden inside native Capacitor app) */}
           {!isNativeApp && (
             <a
               href={ANDROID_APK_URL}
               download="DayGrid.apk"
-              aria-label="Download Android App"
-              title="Download Android App (APK)"
-              className="inline-flex items-center justify-center gap-1.5 h-7 sm:h-8 px-2 sm:px-3 rounded-full text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 active:scale-[0.98] text-white shadow-xs shadow-emerald-600/20 transition whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-600"
+              aria-label="Download APK"
+              title="Download Android APK"
+              className="inline-flex items-center justify-center gap-1.5 h-7 sm:h-8 px-2.5 sm:px-3 rounded-full text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 active:scale-[0.98] text-white shadow-xs shadow-emerald-600/20 transition whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-600"
             >
               <Smartphone className="w-3.5 h-3.5 shrink-0" />
-              <span className="hidden lg:inline">Download Android App</span>
-              <span className="hidden sm:inline lg:hidden">Android App</span>
-              <span className="sm:hidden">APK</span>
+              <span>Download APK</span>
             </a>
           )}
 
