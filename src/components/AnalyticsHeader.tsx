@@ -11,7 +11,6 @@ import {
   Plus,
   Search,
   Settings,
-  Smartphone,
   Sun,
   Upload,
 } from 'lucide-react';
@@ -99,7 +98,7 @@ export function AnalyticsHeader({
     <header className="sticky top-0 z-30 pt-safe border-b border-slate-200/80 dark:border-slate-800 bg-[#F8FAFC]/95 dark:bg-[#0B0F17]/95 backdrop-blur-sm">
       <div
         ref={menuContainerRef}
-        className="max-w-[1160px] mx-auto px-2 sm:px-6 h-[52px] sm:h-14 flex items-center justify-between gap-1.5 sm:gap-2"
+        className="max-w-[1160px] mx-auto px-2 sm:px-6 h-[52px] sm:h-14 flex items-center justify-between gap-2"
       >
         {/* Left: DayGrid Brand Logo Mark + Wordmark + Soft Blue + Add Row */}
         <div className="flex items-center gap-1.5 sm:gap-3 shrink-0">
@@ -155,9 +154,9 @@ export function AnalyticsHeader({
               download="DayGrid.apk"
               aria-label="Download APK"
               title="Download Android APK"
-              className="inline-flex items-center justify-center gap-1 sm:gap-1.5 h-7 sm:h-8 px-2 py-1 sm:px-3 rounded-full text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 active:scale-[0.98] text-white shadow-xs shadow-emerald-600/20 transition whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-600"
+              className="inline-flex items-center justify-center gap-1 sm:gap-1.5 px-2 py-1 sm:h-8 sm:px-3 rounded-full text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 active:scale-[0.98] text-white shadow-xs shadow-emerald-600/20 transition whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-600"
             >
-              <Smartphone className="w-3.5 h-3.5 shrink-0" />
+              <Download className="w-3.5 h-3.5 shrink-0" />
               <span className="sm:hidden">APK</span>
               <span className="hidden sm:inline">Download APK</span>
             </a>
@@ -173,7 +172,7 @@ export function AnalyticsHeader({
               aria-expanded={openMenu === 'routine'}
               aria-label="Routines, templates, monthly overview, and filters"
               title="Templates, Copy Yesterday & Filters"
-              className={`inline-flex items-center justify-center w-7 h-7 sm:w-9 sm:h-9 rounded-xl transition-colors cursor-pointer ${
+              className={`inline-flex items-center justify-center w-[26px] h-7 sm:w-9 sm:h-9 rounded-xl transition-colors cursor-pointer ${
                 openMenu === 'routine' || showFilterBar
                   ? 'bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300'
                   : 'text-slate-600 dark:text-slate-300 hover:bg-slate-200/60 dark:hover:bg-slate-800'
@@ -248,7 +247,7 @@ export function AnalyticsHeader({
               aria-expanded={openMenu === 'backup'}
               aria-label="Export and import backup"
               title="Export CSV (Excel) & JSON Backup"
-              className={`inline-flex items-center justify-center w-7 h-7 sm:w-9 sm:h-9 rounded-xl transition-colors cursor-pointer ${
+              className={`inline-flex items-center justify-center w-[26px] h-7 sm:w-9 sm:h-9 rounded-xl transition-colors cursor-pointer ${
                 openMenu === 'backup'
                   ? 'bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300'
                   : 'text-slate-600 dark:text-slate-300 hover:bg-slate-200/60 dark:hover:bg-slate-800'
@@ -311,7 +310,7 @@ export function AnalyticsHeader({
             onClick={() => onOpenAlarmSettings('ringtones')}
             aria-label="Open ringtones and alarm settings"
             title="Ringtones & Alarm Settings"
-            className="inline-flex items-center justify-center w-7 h-7 sm:w-9 sm:h-9 rounded-xl text-slate-600 dark:text-slate-300 hover:bg-slate-200/60 dark:hover:bg-slate-800 transition-colors duration-150 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600"
+            className="inline-flex items-center justify-center w-[26px] h-7 sm:w-9 sm:h-9 rounded-xl text-slate-600 dark:text-slate-300 hover:bg-slate-200/60 dark:hover:bg-slate-800 transition-colors duration-150 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600"
           >
             <Settings className="w-[16px] h-[16px] sm:w-[18px] sm:h-[18px]" />
           </button>
@@ -322,7 +321,7 @@ export function AnalyticsHeader({
             onClick={onToggleTheme}
             aria-label={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
             title={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
-            className="inline-flex items-center justify-center w-7 h-7 sm:w-9 sm:h-9 rounded-xl text-slate-600 dark:text-slate-300 hover:bg-slate-200/60 dark:hover:bg-slate-800 transition-colors duration-150 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600"
+            className="inline-flex items-center justify-center w-[26px] h-7 sm:w-9 sm:h-9 rounded-xl text-slate-600 dark:text-slate-300 hover:bg-slate-200/60 dark:hover:bg-slate-800 transition-colors duration-150 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600"
           >
             {theme === 'dark' ? (
               <Sun className="w-[16px] h-[16px] sm:w-[18px] sm:h-[18px]" />

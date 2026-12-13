@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Download, X } from 'lucide-react';
 import { AlarmRingingModal } from './components/AlarmRingingModal';
 import { AlarmSettingsModal, AlarmSettingsTab } from './components/AlarmSettingsModal';
 import { AnalyticsHeader } from './components/AnalyticsHeader';
@@ -57,6 +58,7 @@ import {
   ToastNoticeState,
 } from './types/schedule';
 import { playCelebrationChime } from './utils/celebrationSound';
+import { AppUpdateInfo, checkForAppUpdate } from './utils/appUpdater';
 import {
   clearCongratulatedDate,
   cloneRowsUnchecked,
@@ -122,6 +124,8 @@ export default function App() {
   const [pushStatusError, setPushStatusError] = useState<string | null>(null);
   const [isSendingTestPush, setIsSendingTestPush] = useState(false);
   const isNativeApp = useMemo(() => isNativeCapacitorApp(), []);
+  const [availableUpdate, setAvailableUpdate] = useState<AppUpdateInfo | null>(null);
+  const [updateBannerDismissed, setUpdateBannerDismissed] = useState(false);
   const inAppBrowser = useMemo(() => detectInAppBrowser(), []);
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
 
@@ -579,6 +583,20 @@ export default function App() {
     inAppBrowser.isInAppBrowser,
     isNativeApp,
   ]);
+
+  // Silently check GitHub Releases for a newer Android APK when running inside Capacitor
+  useEffect(() => {
+    if (!isNativeApp) return;
+    let active = true;
+    void checkForAppUpdate().then((info) => {
+      if (active && info) {
+        setAvailableUpdate(info);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [isNativeApp]);
 
   // Refresh permission state whenever settings open
   useEffect(() => {
@@ -1461,6 +1479,42 @@ export default function App() {
         onExportJSON={handleExportJSON}
         onImportJSONFile={handleImportJSONFile}
       />
+
+      {isNativeApp && availableUpdate && !updateBannerDismissed && (
+        <div
+          role="region"
+          aria-label="App update available"
+          className="border-b border-emerald-200 dark:border-emerald-800/80 bg-emerald-50 dark:bg-emerald-950/60 text-emerald-950 dark:text-emerald-100"
+        >
+          <div className="max-w-[1160px] mx-auto px-3 sm:px-6 py-2 flex items-center justify-between gap-2.5">
+            <div className="flex items-center gap-2 min-w-0">
+              <Download className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+              <span className="text-xs sm:text-sm font-medium truncate">
+                New update available (v{availableUpdate.latestVersion})
+              </span>
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <a
+                href={availableUpdate.downloadUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center justify-center h-7 px-3 rounded-full text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 active:scale-[0.98] text-white shadow-xs transition whitespace-nowrap cursor-pointer"
+              >
+                Update
+              </a>
+              <button
+                type="button"
+                onClick={() => setUpdateBannerDismissed(true)}
+                aria-label="Dismiss update banner"
+                title="Dismiss"
+                className="inline-flex items-center justify-center w-7 h-7 rounded-lg text-emerald-800/80 dark:text-emerald-200/80 hover:bg-emerald-200/60 dark:hover:bg-emerald-900/60 transition-colors cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       <DateToolbar
         dateKey={dateKey}
