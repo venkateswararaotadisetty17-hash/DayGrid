@@ -27,6 +27,7 @@ import {
   LeadMinutesOption,
   NextAlarmPreview,
 } from '../types/schedule';
+import { isNativeCapacitorApp } from '../utils/capacitorNativeAlarm';
 import { formatPreciseCountdown, formatTime12h } from '../utils/storage';
 import { InAppBrowserInfo, PushSyncStatus } from '../utils/webPushClient';
 
@@ -913,7 +914,7 @@ export function AlarmSettingsModal({
                 </button>
               </div>
 
-              {!isNativeApp && (
+              {!(isNativeApp || isNativeCapacitorApp()) && (
                 <div className="rounded-2xl border border-emerald-200/80 dark:border-emerald-800/70 bg-emerald-50/70 dark:bg-emerald-950/30 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                   <div className="min-w-0">
                     <p className="text-xs font-semibold uppercase tracking-wider text-emerald-700 dark:text-emerald-400">
@@ -928,8 +929,7 @@ export function AlarmSettingsModal({
                   </div>
                   <a
                     href={ANDROID_APK_URL}
-                    target="_blank"
-                    rel="noopener noreferrer"
+                    download="DayGrid.apk"
                     className="inline-flex items-center justify-center gap-1.5 h-10 px-4 rounded-xl text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 text-white shadow-xs transition-colors shrink-0 cursor-pointer"
                   >
                     <Smartphone className="w-4 h-4 shrink-0" />

@@ -44,7 +44,15 @@ self.addEventListener('install', (event) => {
   event.waitUntil(
     caches
       .open(CACHE_NAME)
-      .then((cache) => cache.addAll(PRECACHE_URLS).catch(() => {}))
+      .then((cache) =>
+        Promise.all(
+          PRECACHE_URLS.map((url) =>
+            fetch(new Request(url, { cache: 'reload' }))
+              .then((res) => (res.ok ? cache.put(url, res) : undefined))
+              .catch(() => {})
+          )
+        )
+      )
   );
 });
 
@@ -88,6 +96,23 @@ self.addEventListener('fetch', (event) => {
         }
       }
 
+      if (isNavigation) {
+        try {
+          const fresh = await fetch(event.request, { cache: 'no-cache' });
+          if (fresh.ok) {
+            const cache = await caches.open(CACHE_NAME);
+            cache.put(event.request, fresh.clone()).catch(() => {});
+          }
+          return fresh;
+        } catch {
+          const cached = await caches.match(event.request);
+          if (cached) return cached;
+          const fallback = await caches.match('/index.html');
+          if (fallback) return fallback;
+          return Response.error();
+        }
+      }
+
       try {
         const fresh = await fetch(event.request);
         if (fresh.ok) {
@@ -98,10 +123,6 @@ self.addEventListener('fetch', (event) => {
       } catch {
         const cached = await caches.match(event.request);
         if (cached) return cached;
-        if (isNavigation) {
-          const fallback = await caches.match('/index.html');
-          if (fallback) return fallback;
-        }
         return Response.error();
       }
     })()

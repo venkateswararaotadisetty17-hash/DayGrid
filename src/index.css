@@ -12,8 +12,18 @@
     font-family: var(--font-sans);
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
-    overscroll-behavior-y: none;
     -webkit-tap-highlight-color: transparent;
+  }
+
+  html,
+  body {
+    overscroll-behavior-y: auto;
+    min-height: 100dvh;
+  }
+
+  html.capacitor-native,
+  html.capacitor-native body {
+    overscroll-behavior-y: none;
   }
 
   button,

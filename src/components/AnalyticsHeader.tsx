@@ -156,8 +156,7 @@ export function AnalyticsHeader({
           {!isNativeApp && (
             <a
               href={ANDROID_APK_URL}
-              target="_blank"
-              rel="noopener noreferrer"
+              download="DayGrid.apk"
               aria-label="Download Android App"
               title="Download Android App (APK)"
               className="inline-flex items-center justify-center gap-1.5 h-7 sm:h-8 px-2 sm:px-3 rounded-full text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 active:scale-[0.98] text-white shadow-xs shadow-emerald-600/20 transition whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-600"
