@@ -34,7 +34,6 @@ import android.view.Gravity;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.WindowManager;
-import android.widget.RemoteViews;
 import android.widget.TextView;
 import androidx.core.app.NotificationCompat;
 import androidx.core.app.NotificationManagerCompat;
@@ -52,17 +51,17 @@ public class AlarmForegroundService extends Service {
     public static final String ACTION_START_ALARM = "site.daygrid.app.service.START_ALARM";
     public static final String ACTION_STOP_ALARM = "site.daygrid.app.service.STOP_ALARM";
 
-    public static final String FG_CHANNEL_ID = "daygrid_alarm_synced_v3";
+    public static final String FG_CHANNEL_ID = "daygrid_alarm_bell_v3";
     public static final String ALARM_CHANNEL_ID = "daygrid_alarm_channel_v2";
     public static final String MILESTONE_CHANNEL_ID = "daygrid_milestone_channel_v1";
     public static final int FOREGROUND_NOTIFICATION_ID = 44019;
     private static final int MILESTONE_NOTIFICATION_ID = 44099;
     private static final String ACTION_VOLUME_CHANGED = "android.media.VOLUME_CHANGED_ACTION";
 
-    // Guaranteed minimum 60 seconds (1 full minute) continuous ringing before auto-stop
+    // Guaranteed minimum 60 seconds (1 full minute) continuous ringing & screen wake before auto-stop
     public static final long MIN_RING_DURATION_MS = 60_000L;
     private static final long DEFAULT_RING_DURATION_MS = 90_000L;
-    private static final long SCREEN_WAKE_DURATION_MS = 15_000L;
+    private static final long SCREEN_WAKE_DURATION_MS = MIN_RING_DURATION_MS;
 
     private static volatile AlarmForegroundService activeServiceInstance;
 
@@ -76,11 +75,12 @@ public class AlarmForegroundService extends Service {
     private WindowManager overlayWindowManager;
     private View overlayBannerView;
 
-    private String activeRingtoneId = "LOUD_ALARM";
+    private String activeRingtoneId = "CRYSTAL_BELL";
     private float activeAppVolume = 1.0f;
     private boolean isActivelyRinging = false;
     private boolean isVibrating = false;
     private boolean systemReceiversRegistered = false;
+    private Runnable volumeRampRunnable;
 
     private final BroadcastReceiver ringerAndVolumeReceiver = new BroadcastReceiver() {
         @Override
@@ -110,24 +110,25 @@ public class AlarmForegroundService extends Service {
         NotificationManager manager = context.getSystemService(NotificationManager.class);
         if (manager == null) return;
 
-        // 1. System-synced alarm channel using USAGE_NOTIFICATION_RINGTONE (respects Silent / Vibrate / DND)
+        // 1. High-priority urgent alarm channel (fresh ID so importance/visibility are never downgraded by Android cache)
         NotificationChannel fgChannel = new NotificationChannel(
             FG_CHANNEL_ID,
-            "DayGrid Task Alarms (Synced)",
+            "DayGrid Urgent Alarms",
             NotificationManager.IMPORTANCE_HIGH
         );
-        fgChannel.setDescription("High-priority heads-up and lock-screen task alarms synced to device ringer mode & volume");
+        fgChannel.setDescription("High-priority heads-up and lock-screen task alarms");
         fgChannel.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
-        fgChannel.setBypassDnd(false);
+        fgChannel.setBypassDnd(true);
+        fgChannel.setShowBadge(true);
         fgChannel.enableVibration(true);
         fgChannel.setVibrationPattern(new long[] { 0, 600, 300, 600, 300 });
         fgChannel.enableLights(true);
         fgChannel.setLightColor(Color.parseColor("#2563EB"));
         Uri defaultFgAlarmUri = Uri.parse(
-            ContentResolver.SCHEME_ANDROID_RESOURCE + "://" + context.getPackageName() + "/" + R.raw.alarm_loud_alarm
+            ContentResolver.SCHEME_ANDROID_RESOURCE + "://" + context.getPackageName() + "/" + R.raw.daygrid_bell_chime
         );
         AudioAttributes fgRingtoneAttrs = new AudioAttributes.Builder()
-            .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
+            .setUsage(AudioAttributes.USAGE_ALARM)
             .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
             .build();
         fgChannel.setSound(defaultFgAlarmUri, fgRingtoneAttrs);
@@ -147,7 +148,7 @@ public class AlarmForegroundService extends Service {
         alarmChannel.enableLights(true);
         alarmChannel.setLightColor(Color.parseColor("#2563EB"));
         Uri defaultAlarmUri = Uri.parse(
-            ContentResolver.SCHEME_ANDROID_RESOURCE + "://" + context.getPackageName() + "/" + R.raw.alarm_loud_alarm
+            ContentResolver.SCHEME_ANDROID_RESOURCE + "://" + context.getPackageName() + "/" + R.raw.daygrid_bell_chime
         );
         AudioAttributes alarmAttrs = new AudioAttributes.Builder()
             .setUsage(AudioAttributes.USAGE_ALARM)
@@ -231,6 +232,13 @@ public class AlarmForegroundService extends Service {
             return true;
         } catch (SecurityException ignored) {
             return false;
+        }
+    }
+
+    public static void hideOverlayIfActive() {
+        AlarmForegroundService active = activeServiceInstance;
+        if (active != null) {
+            active.removeOverlayBannerAsync();
         }
     }
 
@@ -325,7 +333,7 @@ public class AlarmForegroundService extends Service {
             ringtoneId,
             isTest
         );
-        notification.flags |= Notification.FLAG_NO_CLEAR;
+        notification.flags |= Notification.FLAG_NO_CLEAR | Notification.FLAG_ONGOING_EVENT;
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             startForeground(
@@ -341,13 +349,14 @@ public class AlarmForegroundService extends Service {
         acquireWakeLock(durationMs + 10_000L);
         persistAndNotifyActiveAlarm(taskId, dateKey, startTime, title, reason, stage, leadMinutes, ringtoneId, isTest);
 
-        if (screenLockedOrOff) {
+        if (screenLockedOrOff || !DayGridAlarmPlugin.isAppInForeground()) {
             acquireScreenWakeLock(SCREEN_WAKE_DURATION_MS);
+            if (Settings.canDrawOverlays(this) && AlarmStore.isOverlayBannerEnabled(this)) {
+                showOverlayBannerAsync(alarmId, taskId, dateKey, startTime, title, reason, stage, leadMinutes, ringtoneId, isTest);
+            }
+        }
+        if (screenLockedOrOff) {
             launchLockScreenAlarmActivity(alarmId, taskId, dateKey, startTime, title, reason, stage, leadMinutes, ringtoneId, isTest);
-        } else if (!DayGridAlarmPlugin.isAppInForeground()
-            && Settings.canDrawOverlays(this)
-            && AlarmStore.isOverlayBannerEnabled(this)) {
-            showOverlayBannerAsync(alarmId, taskId, dateKey, startTime, title, reason, stage, leadMinutes, ringtoneId, isTest);
         }
 
         registerSystemSoundReceivers();
@@ -451,14 +460,14 @@ public class AlarmForegroundService extends Service {
                 : "Starting now";
 
         String heading = isPreAlarm
-            ? "Pre-Alarm (" + leadMinutes + "m) · " + title
-            : "Alarm · " + title;
+            ? "Pre-Alarm (" + leadMinutes + "m) · " + title + " (" + scheduledTimeText + ")"
+            : "Alarm · " + title + " (" + scheduledTimeText + ")";
         String cleanReason = reason != null ? reason.trim() : "";
         String bodyText = !cleanReason.isEmpty()
-            ? cleanReason
+            ? scheduledTimeText + " · " + statusLine + " — " + cleanReason
             : isPreAlarm
                 ? "Starts at " + scheduledTimeText + " (" + statusLine + ")"
-                : "Scheduled for " + scheduledTimeText + " — tap Stop Alarm or Mark Done.";
+                : "Scheduled for " + scheduledTimeText + " — tap Stop or Snooze.";
 
         Intent launchIntent = buildAlarmActivityIntent(
             MainActivity.class,
@@ -515,6 +524,27 @@ public class AlarmForegroundService extends Service {
             PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
         );
 
+        Intent snoozeIntent = new Intent(this, AlarmActionReceiver.class);
+        snoozeIntent.setAction(AlarmActionReceiver.ACTION_SNOOZE_ALARM);
+        snoozeIntent.putExtra(AlarmReceiver.EXTRA_NOTIFICATION_ID, FOREGROUND_NOTIFICATION_ID);
+        snoozeIntent.putExtra(AlarmReceiver.EXTRA_TASK_ID, taskId);
+        snoozeIntent.putExtra(AlarmReceiver.EXTRA_DATE_KEY, dateKey);
+        snoozeIntent.putExtra(AlarmReceiver.EXTRA_START_TIME, startTime);
+        snoozeIntent.putExtra(AlarmReceiver.EXTRA_TITLE, title);
+        snoozeIntent.putExtra(AlarmReceiver.EXTRA_REASON, reason);
+        snoozeIntent.putExtra(AlarmReceiver.EXTRA_STAGE, stage);
+        snoozeIntent.putExtra(AlarmReceiver.EXTRA_LEAD_MINUTES, leadMinutes);
+        snoozeIntent.putExtra(AlarmReceiver.EXTRA_RINGTONE_ID, ringtoneId);
+        snoozeIntent.putExtra(AlarmReceiver.EXTRA_VOLUME, activeAppVolume);
+        snoozeIntent.putExtra(AlarmReceiver.EXTRA_IS_TEST, isTest);
+        snoozeIntent.putExtra(AlarmReceiver.EXTRA_SNOOZE_MINUTES, AlarmActionReceiver.DEFAULT_SNOOZE_MINUTES);
+        PendingIntent snoozePendingIntent = PendingIntent.getBroadcast(
+            this,
+            FOREGROUND_NOTIFICATION_ID + 4,
+            snoozeIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
+        );
+
         Intent doneIntent = new Intent(this, AlarmActionReceiver.class);
         doneIntent.setAction(AlarmActionReceiver.ACTION_MARK_DONE);
         doneIntent.putExtra(AlarmReceiver.EXTRA_NOTIFICATION_ID, FOREGROUND_NOTIFICATION_ID);
@@ -528,53 +558,55 @@ public class AlarmForegroundService extends Service {
             PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
         );
 
-        String pkgName = getPackageName();
-        RemoteViews collapsedView = new RemoteViews(pkgName, R.layout.notification_alarm_collapsed);
-        collapsedView.setImageViewResource(R.id.alarm_collapsed_icon, R.mipmap.ic_launcher_round);
-        collapsedView.setTextViewText(R.id.alarm_collapsed_title, title);
-        collapsedView.setTextViewText(
-            R.id.alarm_collapsed_subtitle,
-            scheduledTimeText + " · " + statusLine
+        Uri bellSoundUri = Uri.parse(
+            ContentResolver.SCHEME_ANDROID_RESOURCE + "://" + getPackageName() + "/" + R.raw.daygrid_bell_chime
         );
-
-        RemoteViews expandedView = new RemoteViews(pkgName, R.layout.notification_alarm_expanded);
-        expandedView.setImageViewResource(R.id.alarm_app_icon, R.mipmap.ic_launcher_round);
-        expandedView.setTextViewText(R.id.alarm_scheduled_time, scheduledTimeText);
-        expandedView.setTextViewText(R.id.alarm_status_text, " · " + statusLine);
-        expandedView.setTextViewText(R.id.alarm_task_title, title);
-        if (!cleanReason.isEmpty()) {
-            expandedView.setViewVisibility(R.id.alarm_task_reason, View.VISIBLE);
-            expandedView.setTextViewText(R.id.alarm_task_reason, cleanReason);
-        } else {
-            expandedView.setViewVisibility(R.id.alarm_task_reason, View.GONE);
-        }
-        expandedView.setOnClickPendingIntent(R.id.btn_stop_alarm, stopPendingIntent);
-        expandedView.setOnClickPendingIntent(R.id.btn_mark_done, donePendingIntent);
 
         NotificationCompat.Builder builder = new NotificationCompat.Builder(this, FG_CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
             .setColor(Color.parseColor("#2563EB"))
             .setContentTitle(heading)
             .setContentText(bodyText)
-            .setStyle(new NotificationCompat.DecoratedCustomViewStyle())
-            .setCustomContentView(collapsedView)
-            .setCustomBigContentView(expandedView)
-            .setCustomHeadsUpContentView(expandedView)
+            .setSubText(scheduledTimeText)
+            .setStyle(
+                new NotificationCompat.BigTextStyle()
+                    .setBigContentTitle(heading)
+                    .bigText(bodyText)
+            )
+            .setSound(bellSoundUri)
             .setCategory(NotificationCompat.CATEGORY_ALARM)
             .setPriority(NotificationCompat.PRIORITY_MAX)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
             .setOngoing(true)
             .setAutoCancel(false)
+            .setTimeoutAfter(Math.max(MIN_RING_DURATION_MS, DEFAULT_RING_DURATION_MS))
             .setOnlyAlertOnce(false)
             .setShowWhen(true)
             .setWhen(System.currentTimeMillis())
             .setSortKey("0")
+            .setVibrate(new long[] { 0, 600, 300, 600, 300 })
+            .setLights(Color.parseColor("#2563EB"), 1000, 500)
             .setAllowSystemGeneratedContextualActions(false)
             .setContentIntent(contentPendingIntent)
-            .setFullScreenIntent(fullScreenPendingIntent, true);
+            .setFullScreenIntent(fullScreenPendingIntent, true)
+            .addAction(
+                android.R.drawable.ic_menu_close_clear_cancel,
+                getString(R.string.alarm_action_stop),
+                stopPendingIntent
+            )
+            .addAction(
+                android.R.drawable.ic_popup_reminder,
+                getString(R.string.alarm_action_snooze),
+                snoozePendingIntent
+            );
 
-        if (audioManager != null && audioManager.getRingerMode() == AudioManager.RINGER_MODE_SILENT) {
-            builder.setSilent(true);
+        if (!isTest && taskId != null && !taskId.isEmpty() && !"test-alarm".equals(taskId)) {
+            builder.addAction(
+                android.R.drawable.checkbox_on_background,
+                getString(R.string.alarm_action_mark_done),
+                donePendingIntent
+            );
         }
 
         return builder.build();
@@ -690,8 +722,43 @@ public class AlarmForegroundService extends Service {
         }
 
         if (!started) {
-            playRawResLoop(R.raw.alarm_loud_alarm, ringtoneAttributes, volume);
+            playRawResLoop(R.raw.daygrid_bell_chime, ringtoneAttributes, volume);
         }
+    }
+
+    private void startVolumeRampIn(MediaPlayer mp, float targetVolume) {
+        if (volumeRampRunnable != null) {
+            mainHandler.removeCallbacks(volumeRampRunnable);
+            volumeRampRunnable = null;
+        }
+        final int steps = 8;
+        final long stepMs = 250L;
+        final int[] currentStep = { 1 };
+        float initial = Math.max(0.08f, targetVolume * 0.2f);
+        try {
+            mp.setVolume(initial, initial);
+        } catch (Exception ignored) {
+            return;
+        }
+        volumeRampRunnable = new Runnable() {
+            @Override
+            public void run() {
+                if (!isActivelyRinging || mediaPlayer != mp) return;
+                int step = currentStep[0];
+                float fraction = Math.min(1.0f, 0.2f + (0.8f * step / (float) steps));
+                float v = targetVolume * fraction;
+                try {
+                    mp.setVolume(v, v);
+                } catch (Exception ignored) {
+                    return;
+                }
+                if (step < steps) {
+                    currentStep[0] = step + 1;
+                    mainHandler.postDelayed(this, stepMs);
+                }
+            }
+        };
+        mainHandler.postDelayed(volumeRampRunnable, stepMs);
     }
 
     private boolean playFileLoop(String path, AudioAttributes attrs, float volume) {
@@ -700,11 +767,12 @@ public class AlarmForegroundService extends Service {
             mp.setAudioAttributes(attrs);
             mp.setDataSource(path);
             mp.setLooping(true);
-            mp.setVolume(volume, volume);
+            mp.setVolume(Math.max(0.08f, volume * 0.2f), Math.max(0.08f, volume * 0.2f));
             mp.setWakeMode(getApplicationContext(), PowerManager.PARTIAL_WAKE_LOCK);
             mp.prepare();
             mp.start();
             mediaPlayer = mp;
+            startVolumeRampIn(mp, volume);
             return true;
         } catch (Exception e) {
             return false;
@@ -718,11 +786,12 @@ public class AlarmForegroundService extends Service {
             mp.setAudioAttributes(attrs);
             mp.setDataSource(afd.getFileDescriptor(), afd.getStartOffset(), afd.getLength());
             mp.setLooping(true);
-            mp.setVolume(volume, volume);
+            mp.setVolume(Math.max(0.08f, volume * 0.2f), Math.max(0.08f, volume * 0.2f));
             mp.setWakeMode(getApplicationContext(), PowerManager.PARTIAL_WAKE_LOCK);
             mp.prepare();
             mp.start();
             mediaPlayer = mp;
+            startVolumeRampIn(mp, volume);
             return true;
         } catch (Exception e) {
             return false;
@@ -904,6 +973,8 @@ public class AlarmForegroundService extends Service {
             TextView reasonView = banner.findViewById(R.id.overlay_task_reason);
             View bodyView = banner.findViewById(R.id.overlay_alarm_body);
             View stopBtn = banner.findViewById(R.id.overlay_btn_stop_alarm);
+            View snoozeBtn = banner.findViewById(R.id.overlay_btn_snooze_alarm);
+            View doneSpacer = banner.findViewById(R.id.overlay_btn_done_spacer);
             View doneBtn = banner.findViewById(R.id.overlay_btn_mark_done);
 
             timeView.setText(scheduledTimeText);
@@ -946,24 +1017,52 @@ public class AlarmForegroundService extends Service {
                 sendBroadcast(stopIntent);
             });
 
-            doneBtn.setOnClickListener(v -> {
-                Intent doneIntent = new Intent(this, AlarmActionReceiver.class);
-                doneIntent.setAction(AlarmActionReceiver.ACTION_MARK_DONE);
-                doneIntent.putExtra(AlarmReceiver.EXTRA_NOTIFICATION_ID, FOREGROUND_NOTIFICATION_ID);
-                doneIntent.putExtra(AlarmReceiver.EXTRA_TASK_ID, taskId);
-                doneIntent.putExtra(AlarmReceiver.EXTRA_DATE_KEY, dateKey);
-                doneIntent.putExtra(AlarmReceiver.EXTRA_IS_TEST, isTest);
-                sendBroadcast(doneIntent);
+            snoozeBtn.setOnClickListener(v -> {
+                Intent snoozeIntent = new Intent(this, AlarmActionReceiver.class);
+                snoozeIntent.setAction(AlarmActionReceiver.ACTION_SNOOZE_ALARM);
+                snoozeIntent.putExtra(AlarmReceiver.EXTRA_NOTIFICATION_ID, FOREGROUND_NOTIFICATION_ID);
+                snoozeIntent.putExtra(AlarmReceiver.EXTRA_TASK_ID, taskId);
+                snoozeIntent.putExtra(AlarmReceiver.EXTRA_DATE_KEY, dateKey);
+                snoozeIntent.putExtra(AlarmReceiver.EXTRA_START_TIME, startTime);
+                snoozeIntent.putExtra(AlarmReceiver.EXTRA_TITLE, title);
+                snoozeIntent.putExtra(AlarmReceiver.EXTRA_REASON, reason);
+                snoozeIntent.putExtra(AlarmReceiver.EXTRA_STAGE, stage);
+                snoozeIntent.putExtra(AlarmReceiver.EXTRA_LEAD_MINUTES, leadMinutes);
+                snoozeIntent.putExtra(AlarmReceiver.EXTRA_RINGTONE_ID, ringtoneId);
+                snoozeIntent.putExtra(AlarmReceiver.EXTRA_VOLUME, activeAppVolume);
+                snoozeIntent.putExtra(AlarmReceiver.EXTRA_IS_TEST, isTest);
+                snoozeIntent.putExtra(AlarmReceiver.EXTRA_SNOOZE_MINUTES, AlarmActionReceiver.DEFAULT_SNOOZE_MINUTES);
+                sendBroadcast(snoozeIntent);
             });
+
+            if (isTest || taskId == null || taskId.isEmpty() || "test-alarm".equals(taskId)) {
+                doneSpacer.setVisibility(View.GONE);
+                doneBtn.setVisibility(View.GONE);
+            } else {
+                doneSpacer.setVisibility(View.VISIBLE);
+                doneBtn.setVisibility(View.VISIBLE);
+                doneBtn.setOnClickListener(v -> {
+                    Intent doneIntent = new Intent(this, AlarmActionReceiver.class);
+                    doneIntent.setAction(AlarmActionReceiver.ACTION_MARK_DONE);
+                    doneIntent.putExtra(AlarmReceiver.EXTRA_NOTIFICATION_ID, FOREGROUND_NOTIFICATION_ID);
+                    doneIntent.putExtra(AlarmReceiver.EXTRA_TASK_ID, taskId);
+                    doneIntent.putExtra(AlarmReceiver.EXTRA_DATE_KEY, dateKey);
+                    doneIntent.putExtra(AlarmReceiver.EXTRA_IS_TEST, isTest);
+                    sendBroadcast(doneIntent);
+                });
+            }
 
             int overlayType = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
                 ? WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
                 : WindowManager.LayoutParams.TYPE_PHONE;
+            @SuppressWarnings("deprecation")
             int layoutFlags =
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
                     | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
                     | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
-                    | WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED;
+                    | WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED
+                    | WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
+                    | WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON;
 
             WindowManager.LayoutParams params = new WindowManager.LayoutParams(
                 WindowManager.LayoutParams.MATCH_PARENT,
@@ -973,13 +1072,25 @@ public class AlarmForegroundService extends Service {
                 PixelFormat.TRANSLUCENT
             );
             params.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
-            params.y = 12;
+            params.y = getStatusBarHeightPx() + dpToPx(8);
 
             overlayWindowManager.addView(banner, params);
             overlayBannerView = banner;
         } catch (Exception ignored) {
             overlayBannerView = null;
         }
+    }
+
+    private int dpToPx(int dp) {
+        return Math.round(dp * getResources().getDisplayMetrics().density);
+    }
+
+    private int getStatusBarHeightPx() {
+        int resId = getResources().getIdentifier("status_bar_height", "dimen", "android");
+        if (resId > 0) {
+            return getResources().getDimensionPixelSize(resId);
+        }
+        return dpToPx(28);
     }
 
     private void removeOverlayBannerAsync() {
@@ -1004,6 +1115,10 @@ public class AlarmForegroundService extends Service {
     }
 
     private void releaseMediaPlayer() {
+        if (volumeRampRunnable != null) {
+            mainHandler.removeCallbacks(volumeRampRunnable);
+            volumeRampRunnable = null;
+        }
         if (mediaPlayer != null) {
             try {
                 if (mediaPlayer.isPlaying()) {

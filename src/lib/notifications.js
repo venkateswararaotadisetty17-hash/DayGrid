@@ -67,7 +67,7 @@ export class NotificationManager {
     this.nativeManaged = false;
     this.leadMinutes = 5;
     this.ringAtExactStart = true;
-    this.ringtoneId = 'LOUD_ALARM';
+    this.ringtoneId = 'CRYSTAL_BELL';
     this.soundMode = 'LOUD_ALARM';
     this.tasks = [];
 
@@ -349,12 +349,12 @@ export class NotificationManager {
       leadMinutes: typeof incoming.leadMinutes === 'number' ? incoming.leadMinutes : 0,
       stage: incoming.stage || (incoming.leadMinutes > 0 ? 'pre_alarm' : 'exact_start'),
       soundMode: 'LOUD_ALARM',
-      ringtoneId: this.ringtoneId || 'LOUD_ALARM',
+      ringtoneId: this.ringtoneId || 'CRYSTAL_BELL',
       fromPush: true,
     };
 
     const targetRingtone =
-      this.soundMode === 'GENTLE_CHIME' ? 'LOUD_ALARM' : this.ringtoneId || 'LOUD_ALARM';
+      this.soundMode === 'GENTLE_CHIME' ? 'CRYSTAL_BELL' : this.ringtoneId || 'CRYSTAL_BELL';
     void this.audio.playRingtone(targetRingtone, {
       onAutoStop: () => this.onAlarmStopped(),
       onBlockedChange: (blocked) => this.onAudioBlockedChange(blocked),
@@ -366,7 +366,7 @@ export class NotificationManager {
   }
 
   _fireAlert(alert) {
-    const targetRingtone = alert.ringtoneId || this.ringtoneId || alert.soundMode || 'LOUD_ALARM';
+    const targetRingtone = alert.ringtoneId || this.ringtoneId || alert.soundMode || 'CRYSTAL_BELL';
     void this.audio.playRingtone(targetRingtone, {
       onAutoStop: () => this.onAlarmStopped(),
       onBlockedChange: (blocked) => this.onAudioBlockedChange(blocked),

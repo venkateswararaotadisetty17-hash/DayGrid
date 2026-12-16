@@ -30,7 +30,7 @@ export function AlarmRingingModal({
   const formattedTime = alert.startTime ? formatTime12h(alert.startTime) : '';
   const canMarkDone = Boolean(onMarkTaskDone) && !isTest && Boolean(alert.id) && alert.id !== 'push-alarm';
   const displayRingtoneName =
-    ringtoneName || (isLoud ? 'Loud Digital Alarm' : 'Gentle Chime');
+    ringtoneName || (isLoud ? 'Crystal Bell Chime' : 'Gentle Chime');
 
   const exactStartMs =
     isPreAlarm && alert.dateKey && alert.startTime

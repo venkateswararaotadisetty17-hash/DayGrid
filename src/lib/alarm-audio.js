@@ -32,6 +32,10 @@ export class AlarmAudioEngine {
     return alarmAudio.subscribeBlockedState(listener);
   }
 
+  startCrystalBellChime(onAutoStop = () => {}, maxDurationMs = 180_000) {
+    return alarmAudio.startCrystalBellChime(onAutoStop, maxDurationMs);
+  }
+
   startLoudAlarm(onAutoStop = () => {}, maxDurationMs = 180_000) {
     return alarmAudio.startLoudAlarm(onAutoStop, maxDurationMs);
   }
@@ -68,7 +72,7 @@ export class AlarmAudioEngine {
     return alarmAudio.startCustomRingtone(ringtoneId, onAutoStop, maxDurationMs);
   }
 
-  playRingtone(ringtoneId = 'LOUD_ALARM', options = {}) {
+  playRingtone(ringtoneId = 'CRYSTAL_BELL', options = {}) {
     return alarmAudio.playRingtone(ringtoneId, options);
   }
 

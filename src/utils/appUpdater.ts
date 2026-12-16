@@ -1,6 +1,6 @@
 import { Capacitor } from '@capacitor/core';
 
-export const CURRENT_APP_VERSION = '1.3.0';
+export const CURRENT_APP_VERSION = '1.4.0';
 
 export const ANDROID_APK_URL =
   'https://github.com/venkateswararaotadisetty17-hash/DayGrid/releases/latest/download/DayGrid.apk';

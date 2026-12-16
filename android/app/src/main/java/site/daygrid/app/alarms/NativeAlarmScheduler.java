@@ -15,6 +15,7 @@ import site.daygrid.app.MainActivity;
 public final class NativeAlarmScheduler {
 
     public static final int TEST_ALARM_REQUEST_CODE = 999_001_777;
+    public static final int SNOOZE_ALARM_REQUEST_CODE = 999_002_555;
 
     private NativeAlarmScheduler() {}
 
@@ -69,6 +70,7 @@ public final class NativeAlarmScheduler {
                 cancelPendingIntent(appContext, alarmManager, rec.requestCode);
             }
             cancelPendingIntent(appContext, alarmManager, TEST_ALARM_REQUEST_CODE);
+            cancelPendingIntent(appContext, alarmManager, SNOOZE_ALARM_REQUEST_CODE);
         }
 
         AlarmStore.saveScheduledAlarms(appContext, new ArrayList<>());
@@ -155,6 +157,74 @@ public final class NativeAlarmScheduler {
             true
         );
         scheduleAlarm(appContext, testAlarm);
+        return triggerAtMs;
+    }
+
+    public static long scheduleSnoozeAlarm(
+        Context context,
+        String taskId,
+        String dateKey,
+        String startTime,
+        String title,
+        String reason,
+        String stage,
+        int leadMinutes,
+        String ringtoneId,
+        float volume,
+        boolean isTest,
+        int snoozeMinutes
+    ) {
+        Context appContext = context.getApplicationContext();
+        int safeMinutes = Math.max(1, snoozeMinutes);
+        long triggerAtMs = System.currentTimeMillis() + safeMinutes * 60_000L;
+
+        String safeTaskId = taskId != null ? taskId : "";
+        String safeDateKey = (dateKey != null && !dateKey.trim().isEmpty())
+            ? dateKey.trim()
+            : AlarmStore.getTodayDateKey();
+        String safeStartTime = startTime != null ? startTime : "";
+        String safeTitle = (title != null && !title.trim().isEmpty()) ? title.trim() : "Scheduled Task";
+        String safeReason = reason != null ? reason : "";
+        String safeStage = (stage != null && !stage.isEmpty()) ? stage : "exact_start";
+        String safeRingtone = (ringtoneId != null && !ringtoneId.trim().isEmpty())
+            ? ringtoneId.trim()
+            : AlarmStore.getActiveRingtoneId(appContext);
+        float safeVolume = (Float.isNaN(volume) || volume < 0.2f || volume > 1.0f)
+            ? AlarmStore.getActiveVolume(appContext)
+            : volume;
+
+        String snoozeId = (!safeTaskId.isEmpty() ? safeTaskId : "daygrid") + "::" + safeDateKey + "::snooze";
+        int requestCode = isTest ? SNOOZE_ALARM_REQUEST_CODE : AlarmStore.deterministicRequestCode(snoozeId);
+
+        AlarmStore.AlarmRecord snoozedAlarm = new AlarmStore.AlarmRecord(
+            snoozeId,
+            requestCode,
+            safeTaskId,
+            safeDateKey,
+            safeStartTime,
+            safeTitle,
+            safeReason,
+            safeStage,
+            leadMinutes,
+            triggerAtMs,
+            safeRingtone,
+            safeVolume,
+            isTest
+        );
+        scheduleAlarm(appContext, snoozedAlarm);
+
+        if (!isTest) {
+            List<AlarmStore.AlarmRecord> existing = AlarmStore.getScheduledAlarms(appContext);
+            List<AlarmStore.AlarmRecord> updated = new ArrayList<>();
+            for (AlarmStore.AlarmRecord rec : existing) {
+                if (!snoozeId.equals(rec.id)) {
+                    updated.add(rec);
+                }
+            }
+            updated.add(snoozedAlarm);
+            AlarmStore.saveScheduledAlarms(appContext, updated);
+        }
+
         return triggerAtMs;
     }
 

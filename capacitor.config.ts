@@ -7,7 +7,7 @@ const config: CapacitorConfig = {
   plugins: {
     LocalNotifications: {
       iconColor: '#2563EB',
-      sound: 'alarm_loud_alarm.wav',
+      sound: 'daygrid_bell_chime.wav',
     },
   },
 };

@@ -507,6 +507,7 @@ export function loadRingtoneId(): string {
   try {
     const saved = localStorage.getItem(RINGTONE_ID_KEY);
     if (saved) {
+      if (saved === 'LOUD_ALARM') return 'CRYSTAL_BELL';
       if (saved.startsWith('custom:')) return saved;
       if (DEFAULT_RINGTONES.some((r) => r.id === saved)) return saved;
     }
@@ -515,7 +516,7 @@ export function loadRingtoneId(): string {
   } catch {
     // Ignore
   }
-  return 'LOUD_ALARM';
+  return 'CRYSTAL_BELL';
 }
 
 export function saveRingtoneId(ringtoneId: string): void {

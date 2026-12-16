@@ -156,7 +156,7 @@ public final class AlarmStore {
 
     public static void saveAudioPreferences(Context context, String ringtoneId, float volume) {
         String safeRingtone = (ringtoneId == null || ringtoneId.trim().isEmpty())
-            ? "LOUD_ALARM"
+            ? "CRYSTAL_BELL"
             : ringtoneId.trim();
         float safeVolume = Math.max(0.2f, Math.min(1.0f, Float.isNaN(volume) ? 1.0f : volume));
         prefs(context)
@@ -167,7 +167,7 @@ public final class AlarmStore {
     }
 
     public static String getActiveRingtoneId(Context context) {
-        return prefs(context).getString(KEY_RINGTONE_ID, "LOUD_ALARM");
+        return prefs(context).getString(KEY_RINGTONE_ID, "CRYSTAL_BELL");
     }
 
     public static float getActiveVolume(Context context) {
@@ -375,7 +375,7 @@ public final class AlarmStore {
     }
 
     public static int resolveRawResId(String ringtoneId) {
-        if (ringtoneId == null) return R.raw.alarm_loud_alarm;
+        if (ringtoneId == null) return R.raw.daygrid_bell_chime;
         switch (ringtoneId) {
             case "CLASSIC_BELL":
                 return R.raw.alarm_classic_bell;
@@ -391,9 +391,10 @@ public final class AlarmStore {
                 return R.raw.alarm_gentle_chime;
             case "SOFT_ZEN":
                 return R.raw.alarm_soft_zen;
+            case "CRYSTAL_BELL":
             case "LOUD_ALARM":
             default:
-                return R.raw.alarm_loud_alarm;
+                return R.raw.daygrid_bell_chime;
         }
     }
 

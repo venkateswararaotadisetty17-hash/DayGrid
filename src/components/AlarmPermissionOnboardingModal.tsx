@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import {
+  AlarmClock,
   BellRing,
   Check,
   CheckCircle2,
@@ -11,8 +12,10 @@ interface AlarmPermissionOnboardingModalProps {
   isOpen: boolean;
   notificationsGranted: boolean;
   overlayGranted: boolean;
+  exactAlarmGranted: boolean;
   onRequestNotifications: () => Promise<void> | void;
   onRequestOverlay: () => Promise<void> | void;
+  onRequestExactAlarm: () => Promise<void> | void;
   onDismiss: () => void;
   onComplete: () => void;
 }
@@ -21,26 +24,31 @@ export function AlarmPermissionOnboardingModal({
   isOpen,
   notificationsGranted,
   overlayGranted,
+  exactAlarmGranted,
   onRequestNotifications,
   onRequestOverlay,
+  onRequestExactAlarm,
   onDismiss,
   onComplete,
 }: AlarmPermissionOnboardingModalProps) {
-  const [activeStep, setActiveStep] = useState<1 | 2>(() =>
-    notificationsGranted ? 2 : 1
+  const [activeStep, setActiveStep] = useState<1 | 2 | 3>(() =>
+    !notificationsGranted ? 1 : !overlayGranted ? 2 : 3
   );
   const [requestingStep, setRequestingStep] = useState<
-    'notifications' | 'overlay' | null
+    'notifications' | 'overlay' | 'exactAlarm' | null
   >(null);
   const overlayButtonRef = useRef<HTMLButtonElement>(null);
+  const exactAlarmButtonRef = useRef<HTMLButtonElement>(null);
   const prevNotificationsRef = useRef(notificationsGranted);
+  const prevOverlayRef = useRef(overlayGranted);
 
-  const isAllSet = notificationsGranted && overlayGranted;
+  const isAllSet = notificationsGranted && overlayGranted && exactAlarmGranted;
 
-  // Automatically advance focus to Step 2 once notifications are granted
+  // Automatically advance focus to the next missing permission step
   useEffect(() => {
     if (!isOpen) {
       prevNotificationsRef.current = notificationsGranted;
+      prevOverlayRef.current = overlayGranted;
       return;
     }
 
@@ -53,9 +61,17 @@ export function AlarmPermissionOnboardingModal({
           overlayButtonRef.current?.focus();
         }, 80);
       }
+    } else if (!exactAlarmGranted) {
+      setActiveStep(3);
+      if (!prevOverlayRef.current) {
+        window.setTimeout(() => {
+          exactAlarmButtonRef.current?.focus();
+        }, 80);
+      }
     }
     prevNotificationsRef.current = notificationsGranted;
-  }, [isOpen, notificationsGranted, overlayGranted]);
+    prevOverlayRef.current = overlayGranted;
+  }, [isOpen, notificationsGranted, overlayGranted, exactAlarmGranted]);
 
   // Brief "All set! Alarms are ready ✓" confirmation for 1s, then auto-close
   useEffect(() => {
@@ -102,6 +118,17 @@ export function AlarmPermissionOnboardingModal({
     }
   };
 
+  const handleRequestExactAlarmClick = async () => {
+    if (requestingStep !== null) return;
+    setActiveStep(3);
+    setRequestingStep('exactAlarm');
+    try {
+      await onRequestExactAlarm();
+    } finally {
+      setRequestingStep(null);
+    }
+  };
+
   return (
     <div
       role="dialog"
@@ -135,7 +162,7 @@ export function AlarmPermissionOnboardingModal({
                 </h2>
                 {!isAllSet && (
                   <span className="text-[11px] font-mono-tabular font-medium px-2 py-0.5 rounded-full bg-[#1E293B] border border-slate-700 text-slate-300 shrink-0">
-                    Step {activeStep} of 2
+                    Step {activeStep} of 3
                   </span>
                 )}
               </div>
@@ -170,6 +197,9 @@ export function AlarmPermissionOnboardingModal({
                 </span>
                 <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-semibold bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
                   Overlay Banner: Active ✓
+                </span>
+                <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-semibold bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+                  Exact Alarms: Active ✓
                 </span>
               </div>
             </div>
@@ -300,6 +330,75 @@ export function AlarmPermissionOnboardingModal({
                       {requestingStep === 'overlay'
                         ? 'Opening Android Settings…'
                         : 'Enable Overlay Banner'}
+                    </span>
+                  </button>
+                )}
+              </div>
+
+              {/* Step 3 Card — Exact Alarms & Reminders */}
+              <div
+                className={`rounded-2xl border p-4 space-y-3 transition-all ${
+                  exactAlarmGranted
+                    ? 'border-emerald-500/40 bg-emerald-950/20'
+                    : activeStep === 3
+                      ? 'border-blue-500/70 bg-[#1E293B] ring-1 ring-blue-500/30 shadow-lg shadow-blue-950/30'
+                      : 'border-slate-700/80 bg-[#1E293B]/80'
+                }`}
+              >
+                <div className="flex items-start justify-between gap-3">
+                  <div className="flex items-start gap-3 min-w-0">
+                    <span
+                      className={`inline-flex items-center justify-center w-6 h-6 rounded-full text-xs font-bold shrink-0 mt-0.5 ${
+                        exactAlarmGranted
+                          ? 'bg-emerald-500 text-slate-950'
+                          : activeStep === 3
+                            ? 'bg-blue-500 text-white'
+                            : 'bg-slate-700 text-slate-300'
+                      }`}
+                    >
+                      {exactAlarmGranted ? <Check className="w-3.5 h-3.5 stroke-[3]" /> : '3'}
+                    </span>
+                    <div className="min-w-0">
+                      <h3 className="text-sm font-semibold text-white">
+                        Exact Alarms &amp; Reminders
+                      </h3>
+                      <p className="text-[11px] font-medium text-blue-300/90 mt-0.5">
+                        Alarms &amp; reminders (SCHEDULE_EXACT_ALARM)
+                      </p>
+                      <p className="text-xs text-slate-300 mt-1.5 leading-relaxed">
+                        Ensures alarms fire at the exact scheduled minute even when the phone is idle or Doze mode is active.
+                      </p>
+                    </div>
+                  </div>
+
+                  <span
+                    className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-semibold shrink-0 ${
+                      exactAlarmGranted
+                        ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
+                        : 'bg-amber-500/15 text-amber-300 border border-amber-500/30'
+                    }`}
+                  >
+                    {exactAlarmGranted ? 'Active ✓' : 'Required'}
+                  </span>
+                </div>
+
+                {!exactAlarmGranted && (
+                  <button
+                    ref={exactAlarmButtonRef}
+                    type="button"
+                    disabled={requestingStep !== null}
+                    onClick={() => void handleRequestExactAlarmClick()}
+                    className={`w-full inline-flex items-center justify-center gap-2 h-10 px-4 rounded-xl text-xs font-semibold transition-colors cursor-pointer disabled:opacity-60 ${
+                      activeStep === 3
+                        ? 'bg-[#2563EB] hover:bg-blue-500 text-white shadow-sm'
+                        : 'bg-slate-700 hover:bg-slate-600 text-slate-100'
+                    }`}
+                  >
+                    <AlarmClock className="w-3.5 h-3.5" />
+                    <span>
+                      {requestingStep === 'exactAlarm'
+                        ? 'Opening Android Settings…'
+                        : 'Allow Exact Alarms'}
                     </span>
                   </button>
                 )}

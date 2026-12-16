@@ -189,13 +189,33 @@
                 android:clickable="true"
                 android:focusable="true"
                 android:gravity="center"
+                android:singleLine="true"
                 android:text="@string/alarm_action_stop"
                 android:textColor="#FFFFFF"
-                android:textSize="14sp"
+                android:textSize="13sp"
                 android:textStyle="bold" />
 
             <View
-                android:layout_width="12dp"
+                android:layout_width="8dp"
+                android:layout_height="1dp" />
+
+            <TextView
+                android:id="@+id/ring_btn_snooze_alarm"
+                android:layout_width="0dp"
+                android:layout_height="46dp"
+                android:layout_weight="1"
+                android:background="@drawable/bg_alarm_btn_snooze"
+                android:clickable="true"
+                android:focusable="true"
+                android:gravity="center"
+                android:singleLine="true"
+                android:text="@string/alarm_action_snooze"
+                android:textColor="#FFFFFF"
+                android:textSize="13sp"
+                android:textStyle="bold" />
+
+            <View
+                android:layout_width="8dp"
                 android:layout_height="1dp" />
 
             <TextView
@@ -207,9 +227,10 @@
                 android:clickable="true"
                 android:focusable="true"
                 android:gravity="center"
+                android:singleLine="true"
                 android:text="@string/alarm_action_mark_done"
                 android:textColor="#FFFFFF"
-                android:textSize="14sp"
+                android:textSize="13sp"
                 android:textStyle="bold" />
         </LinearLayout>
     </LinearLayout>

@@ -41,6 +41,7 @@ import {
   isNativeCapacitorApp,
   registerNativeAlarmListeners,
   requestNativeAlarmPermissions,
+  requestNativeExactAlarmPermission,
   requestNativeNotificationPermission,
   requestNativeOverlayPermission,
   scheduleNativeTestAlarm,
@@ -131,6 +132,7 @@ export default function App() {
   const isNativeApp = useMemo(() => isNativeCapacitorApp(), []);
   const [nativeNotificationsGranted, setNativeNotificationsGranted] = useState(false);
   const [overlayGranted, setOverlayGranted] = useState(false);
+  const [exactAlarmGranted, setExactAlarmGranted] = useState(false);
   const [overlayBannerEnabled, setOverlayBannerEnabled] = useState(true);
   const [isAlarmOnboardingOpen, setIsAlarmOnboardingOpen] = useState(false);
   const onboardingDismissedRef = useRef(false);
@@ -403,11 +405,12 @@ export default function App() {
         const perms = await getNativeAlarmPermissionStatus();
         setNativeNotificationsGranted(perms.notificationsGranted);
         setOverlayGranted(perms.overlayGranted);
+        setExactAlarmGranted(perms.exactAlarmGranted);
         setOverlayBannerEnabled(perms.overlayBannerEnabled);
         setNotificationPermission(perms.notificationsGranted ? 'granted' : 'default');
 
         if (
-          (!perms.notificationsGranted || !perms.overlayGranted) &&
+          (!perms.notificationsGranted || !perms.overlayGranted || !perms.exactAlarmGranted) &&
           !onboardingDismissedRef.current
         ) {
           setIsAlarmOnboardingOpen(true);
@@ -508,7 +511,7 @@ export default function App() {
       }
       setActiveRingtoneId((curr) => {
         if (curr.startsWith('custom:') && !items.some((r) => r.id === curr)) {
-          return 'LOUD_ALARM';
+          return 'CRYSTAL_BELL';
         }
         return curr;
       });
@@ -632,6 +635,7 @@ export default function App() {
     return subscribeNativeAlarmPermissions((perms) => {
       setNativeNotificationsGranted(perms.notificationsGranted);
       setOverlayGranted(perms.overlayGranted);
+      setExactAlarmGranted(perms.exactAlarmGranted);
       setOverlayBannerEnabled(perms.overlayBannerEnabled);
       setNotificationPermission(
         perms.notificationsGranted
@@ -916,6 +920,7 @@ export default function App() {
       const perms = await requestNativeAlarmPermissions({ promptExactAlarmSettings: true });
       setNativeNotificationsGranted(perms.notificationsGranted);
       setOverlayGranted(perms.overlayGranted);
+      setExactAlarmGranted(perms.exactAlarmGranted);
       setOverlayBannerEnabled(perms.overlayBannerEnabled);
       setNotificationPermission(perms.notificationsGranted ? 'granted' : 'denied');
       if (perms.notificationsGranted) {
@@ -993,6 +998,7 @@ export default function App() {
     const perms = await requestNativeNotificationPermission();
     setNativeNotificationsGranted(perms.notificationsGranted);
     setOverlayGranted(perms.overlayGranted);
+    setExactAlarmGranted(perms.exactAlarmGranted);
     setOverlayBannerEnabled(perms.overlayBannerEnabled);
     setNotificationPermission(perms.notificationsGranted ? 'granted' : 'denied');
     if (perms.notificationsGranted && alarmEnabled) {
@@ -1034,6 +1040,15 @@ export default function App() {
   const handleRequestOverlayPermission = useCallback(async () => {
     const res = await requestNativeOverlayPermission();
     setOverlayGranted(res.overlayGranted);
+    setExactAlarmGranted(res.exactAlarmGranted);
+    setOverlayBannerEnabled(res.overlayBannerEnabled);
+  }, []);
+
+  const handleRequestExactAlarmPermission = useCallback(async () => {
+    const res = await requestNativeExactAlarmPermission();
+    setNativeNotificationsGranted(res.notificationsGranted);
+    setOverlayGranted(res.overlayGranted);
+    setExactAlarmGranted(res.exactAlarmGranted);
     setOverlayBannerEnabled(res.overlayBannerEnabled);
   }, []);
 
@@ -1113,6 +1128,7 @@ export default function App() {
         const perms = await requestNativeAlarmPermissions({ promptExactAlarmSettings: true });
         setNativeNotificationsGranted(perms.notificationsGranted);
         setOverlayGranted(perms.overlayGranted);
+        setExactAlarmGranted(perms.exactAlarmGranted);
         setOverlayBannerEnabled(perms.overlayBannerEnabled);
         setNotificationPermission(perms.notificationsGranted ? 'granted' : 'denied');
         await manager.setConfig({ enabled: true });
@@ -1703,8 +1719,10 @@ export default function App() {
           isOpen={isAlarmOnboardingOpen}
           notificationsGranted={nativeNotificationsGranted}
           overlayGranted={overlayGranted}
+          exactAlarmGranted={exactAlarmGranted}
           onRequestNotifications={handleRequestOnboardingNotifications}
           onRequestOverlay={handleRequestOverlayPermission}
+          onRequestExactAlarm={handleRequestExactAlarmPermission}
           onDismiss={handleDismissOnboarding}
           onComplete={handleCompleteOnboarding}
         />
@@ -1740,6 +1758,7 @@ export default function App() {
         isSendingTestPush={isSendingTestPush}
         isNativeApp={isNativeApp}
         overlayGranted={overlayGranted}
+        exactAlarmGranted={exactAlarmGranted}
         overlayBannerEnabled={overlayBannerEnabled}
         nextAlarm={nextAlarm}
         nowMs={nowMs}
@@ -1749,7 +1768,9 @@ export default function App() {
         onTestBackgroundPush={() => void handleTestBackgroundPush()}
         onTestNativeAlarm={() => void handleTestNativeAlarm()}
         onToggleOverlayBanner={(nextEnabled) => void handleToggleOverlayBanner(nextEnabled)}
+        onRequestNotificationPermission={() => void handleRequestOnboardingNotifications()}
         onRequestOverlayPermission={() => void handleRequestOverlayPermission()}
+        onRequestExactAlarmPermission={() => void handleRequestExactAlarmPermission()}
         onChangeLeadMinutes={handleChangeLeadMinutes}
         onToggleRingAtExactStart={handleToggleRingAtExactStart}
         onChangeAlarmVolume={handleChangeAlarmVolume}

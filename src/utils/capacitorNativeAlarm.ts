@@ -11,7 +11,8 @@ import {
   shiftDateKey,
 } from './storage';
 
-export const DAYGRID_ALARM_CHANNEL_ID = 'daygrid_alarm_synced_v3';
+export const DAYGRID_ALARM_CHANNEL_ID = 'daygrid_alarm_bell_v3';
+export const DAYGRID_ALARM_ACTION_TYPE_ID = 'DAYGRID_ALARM_ACTIONS';
 export const DAYGRID_MILESTONE_CHANNEL_ID = 'daygrid_milestone_channel_v1';
 const DAY_KEY_PREFIX = 'daysheet:day:';
 const MAX_CONCURRENT_NATIVE_ALARMS = 64;
@@ -61,6 +62,7 @@ interface DayGridAlarmPluginInterface {
     promptExactAlarmSettings?: boolean;
   }): Promise<NativeAlarmPermissionStatus>;
   requestOverlayPermission(): Promise<NativeAlarmPermissionStatus>;
+  requestExactAlarmPermission(): Promise<NativeAlarmPermissionStatus>;
   setOverlayBannerEnabled(options: { enabled: boolean }): Promise<NativeAlarmPermissionStatus>;
   syncAlarms(options: {
     alarmEnabled: boolean;
@@ -122,7 +124,65 @@ interface DayGridAlarmPluginInterface {
 const DayGridAlarm = registerPlugin<DayGridAlarmPluginInterface>('DayGridAlarm');
 
 let legacyCancelled = false;
+let channelInitPromise: Promise<void> | null = null;
 let syncQueue: Promise<unknown> = Promise.resolve();
+
+export async function ensureLocalNotificationAlarmChannel(): Promise<void> {
+  if (!isNativeAndroidApp()) return;
+  if (channelInitPromise) {
+    return channelInitPromise;
+  }
+  channelInitPromise = (async () => {
+    try {
+      await LocalNotifications.createChannel({
+        id: DAYGRID_ALARM_CHANNEL_ID,
+        name: 'DayGrid Urgent Alarms',
+        description: 'High-priority heads-up and lock-screen task alarms',
+        importance: 5,
+        visibility: 1,
+        sound: 'daygrid_bell_chime.wav',
+        vibration: true,
+        lights: true,
+        lightColor: '#2563EB',
+      });
+      await LocalNotifications.registerActionTypes({
+        types: [
+          {
+            id: DAYGRID_ALARM_ACTION_TYPE_ID,
+            actions: [
+              { id: 'stop', title: 'Stop', destructive: true },
+              { id: 'snooze', title: 'Snooze' },
+            ],
+          },
+        ],
+      });
+    } catch {
+      // Ignore if plugin unavailable; native AlarmForegroundService also creates this channel
+    }
+  })();
+  return channelInitPromise;
+}
+
+export function buildUrgentLocalAlarmNotification(params: {
+  id: number;
+  title: string;
+  startTime?: string;
+  body?: string;
+  at?: Date;
+}) {
+  const timeSuffix = params.startTime ? ` (${params.startTime})` : '';
+  return {
+    id: params.id,
+    channelId: DAYGRID_ALARM_CHANNEL_ID,
+    title: `Alarm · ${params.title}${timeSuffix}`,
+    body: params.body || `Scheduled for ${params.startTime || 'now'} — tap Stop or Snooze.`,
+    ongoing: true,
+    autoCancel: false,
+    sound: 'daygrid_bell_chime.wav',
+    actionTypeId: DAYGRID_ALARM_ACTION_TYPE_ID,
+    ...(params.at ? { schedule: { at: params.at, allowWhileIdle: true } } : {}),
+  };
+}
 
 export interface NativeAlarmSyncResult {
   native: boolean;
@@ -400,6 +460,36 @@ export async function requestNativeOverlayPermission(): Promise<NativeAlarmPermi
   }
 }
 
+export async function requestNativeExactAlarmPermission(): Promise<NativeAlarmPermissionStatus> {
+  if (!isNativeAndroidApp()) {
+    return { ...EMPTY_PERMISSION_STATUS, overlayBannerEnabled: false };
+  }
+  try {
+    const res = await DayGridAlarm.requestExactAlarmPermission();
+    return publishPermissionStatus(res);
+  } catch {
+    return { ...sharedPermissionStatus };
+  }
+}
+
+export async function checkRequiredNativeAlarmPermissions(): Promise<{
+  notificationsGranted: boolean;
+  overlayGranted: boolean;
+  exactAlarmGranted: boolean;
+  fullScreenGranted: boolean;
+  allRequiredGranted: boolean;
+}> {
+  const status = await getNativeAlarmPermissionStatus();
+  return {
+    notificationsGranted: status.notificationsGranted,
+    overlayGranted: status.overlayGranted,
+    exactAlarmGranted: status.exactAlarmGranted,
+    fullScreenGranted: status.fullScreenGranted,
+    allRequiredGranted:
+      status.notificationsGranted && status.overlayGranted && status.exactAlarmGranted,
+  };
+}
+
 export async function setNativeOverlayBannerEnabled(
   enabled: boolean
 ): Promise<NativeAlarmPermissionStatus> {
@@ -418,6 +508,7 @@ export async function cancelAllNativeTaskAlarms(): Promise<number> {
   if (!isNativeAndroidApp()) return 0;
   try {
     await DayGridAlarm.cancelAllAlarms();
+    await ensureLocalNotificationAlarmChannel();
     await clearLegacyLocalNotificationsOnce();
     return 1;
   } catch {
@@ -448,13 +539,14 @@ export function syncNativeTaskAlarms(
       };
     }
 
+    await ensureLocalNotificationAlarmChannel();
     await clearLegacyLocalNotificationsOnce();
 
     const perms = params.requestPermissionsIfNeeded
       ? await requestNativeAlarmPermissions({ promptExactAlarmSettings: true })
       : await getNativeAlarmPermissionStatus();
 
-    const ringtoneId = params.ringtoneId || 'LOUD_ALARM';
+    const ringtoneId = params.ringtoneId || 'CRYSTAL_BELL';
     const volume =
       typeof params.volume === 'number'
         ? Math.max(0.2, Math.min(1.0, params.volume))
@@ -578,11 +670,12 @@ export function syncNativeTaskAlarms(
 
 export async function scheduleNativeTestAlarm(
   delaySeconds = 3,
-  ringtoneId = 'LOUD_ALARM',
+  ringtoneId = 'CRYSTAL_BELL',
   volume = 1.0
 ): Promise<boolean> {
   if (!isNativeAndroidApp()) return false;
 
+  await ensureLocalNotificationAlarmChannel();
   const perms = await requestNativeAlarmPermissions({ promptExactAlarmSettings: true });
   if (!perms.displayGranted) return false;
 
@@ -700,8 +793,21 @@ export async function registerNativeAlarmListeners(
     return () => {};
   }
 
+  await ensureLocalNotificationAlarmChannel();
+
   const handles: PluginListenerHandle[] = [];
   try {
+    const localActionHandle = await LocalNotifications.addListener(
+      'localNotificationActionPerformed',
+      (action) => {
+        if (action.actionId === 'stop' || action.actionId === 'snooze') {
+          void stopNativeActiveAlarm();
+          callbacks.onAlarmStopped?.();
+        }
+      }
+    );
+    handles.push(localActionHandle);
+
     const startHandle = await DayGridAlarm.addListener(
       'nativeAlarmStarted',
       (payload) => {

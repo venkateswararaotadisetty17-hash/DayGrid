@@ -92,7 +92,7 @@
             </LinearLayout>
         </LinearLayout>
 
-        <!-- Two Prominent Bottom Action Buttons -->
+        <!-- Prominent Bottom Action Buttons: Stop, Snooze 5m, Mark Done -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -109,14 +109,39 @@
                 android:contentDescription="@string/alarm_action_stop"
                 android:focusable="true"
                 android:gravity="center"
+                android:paddingStart="6dp"
+                android:paddingEnd="6dp"
                 android:singleLine="true"
                 android:text="@string/alarm_action_stop"
                 android:textColor="#FFFFFF"
-                android:textSize="14sp"
+                android:textSize="13sp"
                 android:textStyle="bold" />
 
             <View
-                android:layout_width="10dp"
+                android:layout_width="8dp"
+                android:layout_height="1dp" />
+
+            <TextView
+                android:id="@+id/overlay_btn_snooze_alarm"
+                android:layout_width="0dp"
+                android:layout_height="42dp"
+                android:layout_weight="1"
+                android:background="@drawable/bg_alarm_btn_snooze"
+                android:clickable="true"
+                android:contentDescription="@string/alarm_action_snooze"
+                android:focusable="true"
+                android:gravity="center"
+                android:paddingStart="6dp"
+                android:paddingEnd="6dp"
+                android:singleLine="true"
+                android:text="@string/alarm_action_snooze"
+                android:textColor="#FFFFFF"
+                android:textSize="13sp"
+                android:textStyle="bold" />
+
+            <View
+                android:id="@+id/overlay_btn_done_spacer"
+                android:layout_width="8dp"
                 android:layout_height="1dp" />
 
             <TextView
@@ -129,10 +154,12 @@
                 android:contentDescription="@string/alarm_action_mark_done"
                 android:focusable="true"
                 android:gravity="center"
+                android:paddingStart="6dp"
+                android:paddingEnd="6dp"
                 android:singleLine="true"
                 android:text="@string/alarm_action_mark_done"
                 android:textColor="#FFFFFF"
-                android:textSize="14sp"
+                android:textSize="13sp"
                 android:textStyle="bold" />
         </LinearLayout>
     </LinearLayout>

@@ -26,6 +26,7 @@ export type AlarmStage = 'pre_alarm' | 'exact_start';
 export type AlertSoundMode = 'LOUD_ALARM' | 'GENTLE_CHIME';
 
 export type DefaultRingtoneId =
+  | 'CRYSTAL_BELL'
   | 'LOUD_ALARM'
   | 'CLASSIC_BELL'
   | 'URGENT_SIREN'
@@ -113,10 +114,16 @@ export const LEAD_TIME_OPTIONS: readonly LeadMinutesOption[] = [0, 1, 2, 5, 10, 
 
 export const DEFAULT_RINGTONES: readonly DefaultRingtoneOption[] = [
   {
+    id: 'CRYSTAL_BELL',
+    name: 'Crystal Bell Chime',
+    description: 'Warm C5–E5–G5–B5 harmonic crystal bell with soft resonance',
+    style: 'melodic',
+  },
+  {
     id: 'LOUD_ALARM',
-    name: 'Loud Digital Alarm',
-    description: 'Sharp 880Hz + 1760Hz pulses with vibration',
-    style: 'loud',
+    name: 'Crystal Bell (Deep)',
+    description: 'Warm harmonic chime with gentle volume ramp-in',
+    style: 'melodic',
   },
   {
     id: 'CLASSIC_BELL',

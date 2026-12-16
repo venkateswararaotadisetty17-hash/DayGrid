@@ -12,18 +12,15 @@ const SILENT_WAV_DATA_URI =
   'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA';
 
 /**
- * Generates an in-memory 1.6s dual-tone siren WAV (880Hz <-> 660Hz) Blob URL
+ * Generates an in-memory 2.5s warm C5-E5-G5-B5 crystal bell chime WAV Blob URL
  * for the fallback HTML5 <audio loop> element. Zero external files required.
  */
-function createDualToneSirenWavUrl(): string | null {
+function createCrystalBellChimeWavUrl(): string | null {
   if (typeof window === 'undefined' || typeof Blob === 'undefined') return null;
   try {
     const sampleRate = 22050;
-    const segmentSec = 0.4;
-    const segmentSamples = Math.floor(sampleRate * segmentSec);
-    // 4 segments: 880Hz, 660Hz, 880Hz, 660Hz = 1.6s seamless loop
-    const freqs = [880, 660, 880, 660];
-    const totalSamples = segmentSamples * freqs.length;
+    const durationSec = 2.5;
+    const totalSamples = Math.floor(sampleRate * durationSec);
     const dataBytes = totalSamples * 2;
     const buffer = new ArrayBuffer(44 + dataBytes);
     const view = new DataView(buffer);
@@ -48,25 +45,35 @@ function createDualToneSirenWavUrl(): string | null {
     writeString(36, 'data');
     view.setUint32(40, dataBytes, true);
 
-    const fadeSamples = Math.floor(sampleRate * 0.008);
-    let sampleIdx = 0;
+    const notes = [
+      { freq: 523.25, start: 0.04, decay: 2.3, gain: 0.34 },
+      { freq: 659.25, start: 0.26, decay: 2.5, gain: 0.31 },
+      { freq: 783.99, start: 0.48, decay: 2.6, gain: 0.29 },
+      { freq: 987.77, start: 0.72, decay: 2.8, gain: 0.27 },
+    ];
+    const attackSec = 0.025;
+    const endFadeSamples = Math.floor(sampleRate * 0.08);
 
-    for (const freq of freqs) {
-      for (let i = 0; i < segmentSamples; i++) {
-        const t = i / sampleRate;
-        // Blend fundamental square-ish tone + harmonic for unmistakable loud alarm clarity
-        const base = Math.sin(2 * Math.PI * freq * t);
-        const harmonic = 0.35 * Math.sin(2 * Math.PI * freq * 2 * t);
-        let env = 1;
-        if (i < fadeSamples) {
-          env = i / fadeSamples;
-        } else if (i > segmentSamples - fadeSamples) {
-          env = (segmentSamples - i) / fadeSamples;
+    for (let i = 0; i < totalSamples; i++) {
+      const t = i / sampleRate;
+      let sample = 0;
+      for (const n of notes) {
+        if (t >= n.start) {
+          const dt = t - n.start;
+          const attack = dt < attackSec ? 0.5 * (1 - Math.cos(Math.PI * (dt / attackSec))) : 1.0;
+          const env = attack * Math.exp(-dt * n.decay);
+          const tone =
+            Math.sin(2 * Math.PI * n.freq * dt) +
+            0.22 * Math.sin(2 * Math.PI * (n.freq * 2) * dt) * Math.exp(-dt * 1.4) +
+            0.06 * Math.sin(2 * Math.PI * (n.freq * 3) * dt) * Math.exp(-dt * 2.5);
+          sample += tone * env * n.gain;
         }
-        const raw = Math.max(-1, Math.min(1, (base + harmonic) * 0.68 * env));
-        view.setInt16(44 + sampleIdx * 2, Math.round(raw * 32767), true);
-        sampleIdx++;
       }
+      if (i > totalSamples - endFadeSamples) {
+        sample *= Math.max(0, (totalSamples - i) / endFadeSamples);
+      }
+      const raw = Math.max(-0.95, Math.min(0.95, sample));
+      view.setInt16(44 + i * 2, Math.round(raw * 32767), true);
     }
 
     const blob = new Blob([buffer], { type: 'audio/wav' });
@@ -216,7 +223,7 @@ class AlarmAudioController {
     // If an alarm was waiting on a user gesture (cold launch ?ring=1), sound it immediately!
     if (this.isRinging && this.isAudioBlocked) {
       this.setAudioBlocked(false);
-      const pendingId = this.activeRingtoneId || 'LOUD_ALARM';
+      const pendingId = this.activeRingtoneId || 'CRYSTAL_BELL';
       const pendingOpts = this.activeOptions;
       await this.playRingtone(pendingId, pendingOpts);
     }
@@ -241,7 +248,7 @@ class AlarmAudioController {
     const el = this.ensureFallbackAudioEl();
     if (!el) return false;
     if (!this.sirenWavUrl) {
-      this.sirenWavUrl = createDualToneSirenWavUrl();
+      this.sirenWavUrl = createCrystalBellChimeWavUrl();
     }
     if (!this.sirenWavUrl) return false;
 
@@ -260,17 +267,18 @@ class AlarmAudioController {
   }
 
   /**
-   * Loud continuous dual-tone Web Audio siren (oscillating between 880Hz and 660Hz)
-   * PLUS a fallback HTML5 <audio> siren loop.
+   * Soft, warm, melodic crystal bell chime (C5–E5–G5–B5 harmonic sine waves
+   * with smooth attack, natural bell resonance decay, and gentle volume ramp-in)
+   * repeating every ~2.5 seconds, plus fallback HTML5 <audio> loop.
    */
-  async startLoudAlarm(
+  async startCrystalBellChime(
     onAutoStop: () => void = () => {},
     maxDurationMs = 180_000,
     onBlockedChange?: (blocked: boolean) => void
   ): Promise<boolean> {
     this.stop();
     this.isRinging = true;
-    this.activeRingtoneId = 'LOUD_ALARM';
+    this.activeRingtoneId = 'CRYSTAL_BELL';
     this.activeOptions = { onAutoStop, maxDurationMs, onBlockedChange, isPreview: false };
 
     const ctx = this.ensureContext();
@@ -282,7 +290,8 @@ class AlarmAudioController {
       webAudioRunning = ctx.state === 'running';
     }
 
-    const playDualToneCycle = () => {
+    let cycleIndex = 0;
+    const playBellCycle = () => {
       if (!this.isRinging || !this.audioCtx) return;
       if (this.audioCtx.state === 'suspended') {
         void this.audioCtx.resume().catch(() => {});
@@ -290,50 +299,66 @@ class AlarmAudioController {
       if (this.audioCtx.state !== 'running') return;
 
       const now = this.audioCtx.currentTime;
-      const peak = 0.5 * this.volume;
-      // Oscillate 880Hz -> 660Hz -> 880Hz -> 660Hz every 1.6s
-      const segments = [
-        { freq: 880, start: 0.0, dur: 0.38 },
-        { freq: 660, start: 0.4, dur: 0.38 },
-        { freq: 880, start: 0.8, dur: 0.38 },
-        { freq: 660, start: 1.2, dur: 0.38 },
+      // Gentle volume ramp-in over the first two chime cycles to avoid jarring spikes
+      const rampFactor = cycleIndex === 0 ? 0.48 : cycleIndex === 1 ? 0.76 : 1.0;
+      cycleIndex += 1;
+      const peak = 0.28 * this.volume * rampFactor;
+
+      const notes = [
+        { freq: 523.25, offset: 0.04, dur: 1.45, weight: 1.0 },
+        { freq: 659.25, offset: 0.26, dur: 1.45, weight: 0.92 },
+        { freq: 783.99, offset: 0.48, dur: 1.5, weight: 0.86 },
+        { freq: 987.77, offset: 0.72, dur: 1.65, weight: 0.8 },
       ];
 
-      for (const seg of segments) {
+      for (const note of notes) {
         const osc1 = this.audioCtx.createOscillator();
         const osc2 = this.audioCtx.createOscillator();
-        const gain = this.audioCtx.createGain();
+        const osc3 = this.audioCtx.createOscillator();
+        const overtoneGain2 = this.audioCtx.createGain();
+        const overtoneGain3 = this.audioCtx.createGain();
+        const noteGain = this.audioCtx.createGain();
 
-        osc1.type = 'sawtooth';
-        osc1.frequency.setValueAtTime(seg.freq, now + seg.start);
+        osc1.type = 'sine';
+        osc1.frequency.setValueAtTime(note.freq, now + note.offset);
 
-        osc2.type = 'square';
-        osc2.frequency.setValueAtTime(seg.freq * 2, now + seg.start);
+        osc2.type = 'sine';
+        osc2.frequency.setValueAtTime(note.freq * 2, now + note.offset);
+        overtoneGain2.gain.setValueAtTime(0.22, now + note.offset);
 
-        gain.gain.setValueAtTime(0.001, now + seg.start);
-        gain.gain.linearRampToValueAtTime(peak, now + seg.start + 0.015);
-        gain.gain.setValueAtTime(peak, now + seg.start + seg.dur - 0.025);
-        gain.gain.exponentialRampToValueAtTime(0.001, now + seg.start + seg.dur);
+        osc3.type = 'sine';
+        osc3.frequency.setValueAtTime(note.freq * 3, now + note.offset);
+        overtoneGain3.gain.setValueAtTime(0.06, now + note.offset);
 
-        osc1.connect(gain);
-        osc2.connect(gain);
-        gain.connect(this.audioCtx.destination);
+        const notePeak = peak * note.weight;
+        noteGain.gain.setValueAtTime(0.0001, now + note.offset);
+        noteGain.gain.linearRampToValueAtTime(notePeak, now + note.offset + 0.03);
+        noteGain.gain.exponentialRampToValueAtTime(0.0008, now + note.offset + note.dur);
 
-        osc1.start(now + seg.start);
-        osc2.start(now + seg.start);
-        osc1.stop(now + seg.start + seg.dur + 0.01);
-        osc2.stop(now + seg.start + seg.dur + 0.01);
+        osc1.connect(noteGain);
+        osc2.connect(overtoneGain2);
+        overtoneGain2.connect(noteGain);
+        osc3.connect(overtoneGain3);
+        overtoneGain3.connect(noteGain);
+        noteGain.connect(this.audioCtx.destination);
+
+        osc1.start(now + note.offset);
+        osc2.start(now + note.offset);
+        osc3.start(now + note.offset);
+        osc1.stop(now + note.offset + note.dur + 0.04);
+        osc2.stop(now + note.offset + note.dur + 0.04);
+        osc3.stop(now + note.offset + note.dur + 0.04);
       }
 
       if (typeof navigator !== 'undefined' && navigator.vibrate) {
-        navigator.vibrate([500, 250, 500, 250]);
+        navigator.vibrate([140, 140, 140]);
       }
     };
 
     if (webAudioRunning) {
-      playDualToneCycle();
+      playBellCycle();
     }
-    this.alarmIntervalId = setInterval(playDualToneCycle, 1600);
+    this.alarmIntervalId = setInterval(playBellCycle, 2500);
 
     const htmlAudioPlaying = await this.startFallbackSirenLoop(webAudioRunning);
     const audible = webAudioRunning || htmlAudioPlaying;
@@ -341,6 +366,17 @@ class AlarmAudioController {
 
     this.scheduleAutoStop(maxDurationMs, onAutoStop);
     return audible;
+  }
+
+  /**
+   * Preserved alias delegating to the soft harmonic crystal bell chime.
+   */
+  async startLoudAlarm(
+    onAutoStop: () => void = () => {},
+    maxDurationMs = 180_000,
+    onBlockedChange?: (blocked: boolean) => void
+  ): Promise<boolean> {
+    return this.startCrystalBellChime(onAutoStop, maxDurationMs, onBlockedChange);
   }
 
   /**
@@ -700,7 +736,7 @@ class AlarmAudioController {
    * Unified entry point to play any built-in default ringtone or uploaded custom ringtone.
    */
   async playRingtone(
-    ringtoneId = 'LOUD_ALARM',
+    ringtoneId = 'CRYSTAL_BELL',
     options: PlayRingtoneOptions = {}
   ): Promise<boolean> {
     const {
@@ -732,9 +768,10 @@ class AlarmAudioController {
         return await this.startRetroArcade(onAutoStop, maxDurationMs);
       case 'SOFT_ZEN':
         return await this.startSoftZen(onAutoStop, maxDurationMs);
+      case 'CRYSTAL_BELL':
       case 'LOUD_ALARM':
       default:
-        return await this.startLoudAlarm(onAutoStop, maxDurationMs, onBlockedChange);
+        return await this.startCrystalBellChime(onAutoStop, maxDurationMs, onBlockedChange);
     }
   }
 

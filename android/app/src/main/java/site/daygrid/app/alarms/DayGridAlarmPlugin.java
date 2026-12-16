@@ -284,6 +284,36 @@ public class DayGridAlarmPlugin extends Plugin {
     }
 
     @PluginMethod
+    public void requestExactAlarmPermission(PluginCall call) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S || NativeAlarmScheduler.canScheduleExact(getContext())) {
+            JSObject status = buildPermissionStatusObject();
+            emitPermissionsUpdated(status);
+            call.resolve(status);
+            return;
+        }
+
+        Intent intent = new Intent(
+            Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM,
+            Uri.parse("package:" + getContext().getPackageName())
+        );
+        if (intent.resolveActivity(getContext().getPackageManager()) == null) {
+            intent = new Intent(
+                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                Uri.parse("package:" + getContext().getPackageName())
+            );
+        }
+        startActivityForResult(call, intent, "onExactAlarmPermissionResult");
+    }
+
+    @ActivityCallback
+    private void onExactAlarmPermissionResult(PluginCall call, ActivityResult result) {
+        if (call == null) return;
+        JSObject status = buildPermissionStatusObject();
+        emitPermissionsUpdated(status);
+        call.resolve(status);
+    }
+
+    @PluginMethod
     public void setOverlayBannerEnabled(PluginCall call) {
         boolean enabled = call.getBoolean("enabled", true);
         AlarmStore.setOverlayBannerEnabled(getContext(), enabled);
@@ -295,7 +325,7 @@ public class DayGridAlarmPlugin extends Plugin {
     @PluginMethod
     public void syncAlarms(PluginCall call) {
         boolean enabled = call.getBoolean("alarmEnabled", true);
-        String ringtoneId = call.getString("ringtoneId", "LOUD_ALARM");
+        String ringtoneId = call.getString("ringtoneId", "CRYSTAL_BELL");
         float volume = call.getFloat("volume", 1.0f);
 
         AlarmStore.saveAudioPreferences(getContext(), ringtoneId, volume);

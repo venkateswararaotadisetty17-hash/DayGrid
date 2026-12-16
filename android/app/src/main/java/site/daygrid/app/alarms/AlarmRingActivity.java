@@ -34,6 +34,12 @@ public class AlarmRingActivity extends AppCompatActivity {
 
     private String taskId = "";
     private String dateKey = "";
+    private String alarmStartTime = "";
+    private String alarmTitle = "";
+    private String alarmReason = "";
+    private String alarmStage = "exact_start";
+    private int alarmLeadMinutes = 0;
+    private String alarmRingtoneId = "CRYSTAL_BELL";
     private boolean isTest = false;
     private int notificationId = AlarmForegroundService.FOREGROUND_NOTIFICATION_ID;
 
@@ -138,6 +144,18 @@ public class AlarmRingActivity extends AppCompatActivity {
         if (reason == null) reason = "";
         if (stage == null || stage.isEmpty()) stage = "exact_start";
 
+        alarmStartTime = startTime != null ? startTime : "";
+        alarmTitle = title;
+        alarmReason = reason;
+        alarmStage = stage;
+        alarmLeadMinutes = leadMinutes;
+        String intentRingtone = intent != null ? intent.getStringExtra(AlarmReceiver.EXTRA_RINGTONE_ID) : null;
+        if (intentRingtone != null && !intentRingtone.isEmpty()) {
+            alarmRingtoneId = intentRingtone;
+        } else if (storedActive != null) {
+            alarmRingtoneId = storedActive.optString("ringtoneId", "CRYSTAL_BELL");
+        }
+
         String formattedTime = AlarmStore.formatTime12h(startTime);
         if (formattedTime.isEmpty()) {
             formattedTime = new SimpleDateFormat("h:mm a", Locale.US).format(new Date());
@@ -188,9 +206,11 @@ public class AlarmRingActivity extends AppCompatActivity {
         TextView leftLabel = findViewById(R.id.swipe_label_left);
         TextView rightLabel = findViewById(R.id.swipe_label_right);
         View stopButton = findViewById(R.id.ring_btn_stop_alarm);
+        View snoozeButton = findViewById(R.id.ring_btn_snooze_alarm);
         View doneButton = findViewById(R.id.ring_btn_mark_done);
 
         stopButton.setOnClickListener(v -> triggerAction(AlarmActionReceiver.ACTION_STOP_ALARM));
+        snoozeButton.setOnClickListener(v -> triggerAction(AlarmActionReceiver.ACTION_SNOOZE_ALARM));
         doneButton.setOnClickListener(v -> triggerAction(AlarmActionReceiver.ACTION_MARK_DONE));
 
         thumb.setOnTouchListener(new View.OnTouchListener() {
@@ -270,6 +290,13 @@ public class AlarmRingActivity extends AppCompatActivity {
         actionIntent.putExtra(AlarmReceiver.EXTRA_NOTIFICATION_ID, notificationId);
         actionIntent.putExtra(AlarmReceiver.EXTRA_TASK_ID, taskId);
         actionIntent.putExtra(AlarmReceiver.EXTRA_DATE_KEY, dateKey);
+        actionIntent.putExtra(AlarmReceiver.EXTRA_START_TIME, alarmStartTime);
+        actionIntent.putExtra(AlarmReceiver.EXTRA_TITLE, alarmTitle);
+        actionIntent.putExtra(AlarmReceiver.EXTRA_REASON, alarmReason);
+        actionIntent.putExtra(AlarmReceiver.EXTRA_STAGE, alarmStage);
+        actionIntent.putExtra(AlarmReceiver.EXTRA_LEAD_MINUTES, alarmLeadMinutes);
+        actionIntent.putExtra(AlarmReceiver.EXTRA_RINGTONE_ID, alarmRingtoneId);
+        actionIntent.putExtra(AlarmReceiver.EXTRA_SNOOZE_MINUTES, AlarmActionReceiver.DEFAULT_SNOOZE_MINUTES);
         actionIntent.putExtra(AlarmReceiver.EXTRA_IS_TEST, isTest);
         sendBroadcast(actionIntent);
 

@@ -10,6 +10,7 @@ public class AlarmReceiver extends BroadcastReceiver {
 
     public static final String ACTION_FIRE_ALARM = "site.daygrid.app.ACTION_FIRE_ALARM";
     public static final String ACTION_STOP_ALARM = AlarmActionReceiver.ACTION_STOP_ALARM;
+    public static final String ACTION_SNOOZE_ALARM = AlarmActionReceiver.ACTION_SNOOZE_ALARM;
     public static final String ACTION_MARK_DONE = AlarmActionReceiver.ACTION_MARK_DONE;
 
     public static final String EXTRA_ALARM_ID = "extra_alarm_id";
@@ -25,6 +26,7 @@ public class AlarmReceiver extends BroadcastReceiver {
     public static final String EXTRA_RINGTONE_ID = "extra_ringtone_id";
     public static final String EXTRA_VOLUME = "extra_volume";
     public static final String EXTRA_IS_TEST = "extra_is_test";
+    public static final String EXTRA_SNOOZE_MINUTES = "extra_snooze_minutes";
     public static final String EXTRA_ALARM_RINGING = "extra_alarm_ringing";
     public static final String EXTRA_OPEN_TODAY = "extra_open_today";
 
@@ -36,7 +38,9 @@ public class AlarmReceiver extends BroadcastReceiver {
         Context appContext = context.getApplicationContext();
         String action = intent.getAction();
 
-        if (ACTION_STOP_ALARM.equals(action) || ACTION_MARK_DONE.equals(action)) {
+        if (ACTION_STOP_ALARM.equals(action)
+            || ACTION_SNOOZE_ALARM.equals(action)
+            || ACTION_MARK_DONE.equals(action)) {
             AlarmActionReceiver.handleAction(appContext, intent);
             return;
         }

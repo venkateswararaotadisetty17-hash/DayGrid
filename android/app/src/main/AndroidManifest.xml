@@ -57,6 +57,7 @@
             android:exported="false">
             <intent-filter>
                 <action android:name="site.daygrid.app.ACTION_STOP_ALARM" />
+                <action android:name="site.daygrid.app.ACTION_SNOOZE_ALARM" />
                 <action android:name="site.daygrid.app.ACTION_MARK_DONE" />
             </intent-filter>
         </receiver>
