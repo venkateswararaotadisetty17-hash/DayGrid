@@ -1,6 +1,6 @@
 import { Capacitor } from '@capacitor/core';
 
-export const CURRENT_APP_VERSION = '1.1.0';
+export const CURRENT_APP_VERSION = '1.3.0';
 
 const LATEST_RELEASE_API_URL =
   'https://api.github.com/repos/venkateswararaotadisetty17-hash/DayGrid/releases/latest';
