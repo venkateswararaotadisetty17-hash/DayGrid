@@ -27,14 +27,12 @@ import {
   LeadMinutesOption,
   NextAlarmPreview,
 } from '../types/schedule';
+import { ANDROID_APK_URL } from '../utils/appUpdater';
 import { isNativeCapacitorApp } from '../utils/capacitorNativeAlarm';
 import { formatPreciseCountdown, formatTime12h } from '../utils/storage';
 import { InAppBrowserInfo, PushSyncStatus } from '../utils/webPushClient';
 
 export type AlarmSettingsTab = 'ringtones' | 'schedule';
-
-const ANDROID_APK_URL =
-  'https://github.com/venkateswararaotadisetty17-hash/DayGrid/releases/download/v1.0.0/DayGrid.apk';
 
 interface AlarmSettingsModalProps {
   isOpen: boolean;
