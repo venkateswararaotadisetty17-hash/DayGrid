@@ -1,6 +1,7 @@
 package site.daygrid.app;
 
 import android.content.Intent;
+import android.media.AudioManager;
 import android.os.Build;
 import android.os.Bundle;
 import android.view.WindowManager;
@@ -19,6 +20,7 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(DayGridAlarmPlugin.class);
         super.onCreate(savedInstanceState);
         EdgeToEdge.enable(this);
+        setVolumeControlStream(AudioManager.STREAM_RING);
         AlarmForegroundService.ensureNotificationChannels(this);
         handleAlarmIntent(getIntent());
         handleMilestoneIntent(getIntent());

@@ -5,16 +5,15 @@ import android.content.Context;
 import android.content.Intent;
 import android.os.PowerManager;
 import androidx.core.content.ContextCompat;
-import java.util.ArrayList;
-import java.util.List;
 
 public class AlarmReceiver extends BroadcastReceiver {
 
     public static final String ACTION_FIRE_ALARM = "site.daygrid.app.ACTION_FIRE_ALARM";
-    public static final String ACTION_STOP_ALARM = "site.daygrid.app.ACTION_STOP_ALARM";
-    public static final String ACTION_MARK_DONE = "site.daygrid.app.ACTION_MARK_DONE";
+    public static final String ACTION_STOP_ALARM = AlarmActionReceiver.ACTION_STOP_ALARM;
+    public static final String ACTION_MARK_DONE = AlarmActionReceiver.ACTION_MARK_DONE;
 
     public static final String EXTRA_ALARM_ID = "extra_alarm_id";
+    public static final String EXTRA_NOTIFICATION_ID = "extra_notification_id";
     public static final String EXTRA_REQUEST_CODE = "extra_request_code";
     public static final String EXTRA_TASK_ID = "extra_task_id";
     public static final String EXTRA_DATE_KEY = "extra_date_key";
@@ -37,30 +36,8 @@ public class AlarmReceiver extends BroadcastReceiver {
         Context appContext = context.getApplicationContext();
         String action = intent.getAction();
 
-        if (ACTION_STOP_ALARM.equals(action)) {
-            AlarmForegroundService.stopAlarm(appContext);
-            DayGridAlarmPlugin.emitAlarmStopped();
-            return;
-        }
-
-        if (ACTION_MARK_DONE.equals(action)) {
-            String taskId = intent.getStringExtra(EXTRA_TASK_ID);
-            String dateKey = intent.getStringExtra(EXTRA_DATE_KEY);
-            AlarmForegroundService.stopAlarm(appContext);
-
-            if (taskId != null && !taskId.isEmpty() && dateKey != null && !dateKey.isEmpty()) {
-                removeTaskAlarms(appContext, taskId, dateKey);
-                AlarmStore.addPendingDoneTask(appContext, taskId, dateKey);
-
-                int completedTotal = AlarmStore.markTaskCompletedAndCheckMilestone(appContext, dateKey, taskId);
-                if (completedTotal > 0) {
-                    AlarmForegroundService.showMilestoneNotification(appContext, dateKey, completedTotal);
-                }
-
-                DayGridAlarmPlugin.emitMarkTaskDone(taskId, dateKey);
-            } else {
-                DayGridAlarmPlugin.emitAlarmStopped();
-            }
+        if (ACTION_STOP_ALARM.equals(action) || ACTION_MARK_DONE.equals(action)) {
+            AlarmActionReceiver.handleAction(appContext, intent);
             return;
         }
 
@@ -86,18 +63,5 @@ public class AlarmReceiver extends BroadcastReceiver {
                 }
             }
         }
-    }
-
-    private void removeTaskAlarms(Context context, String taskId, String dateKey) {
-        List<AlarmStore.AlarmRecord> all = AlarmStore.getScheduledAlarms(context);
-        List<AlarmStore.AlarmRecord> remaining = new ArrayList<>();
-        for (AlarmStore.AlarmRecord rec : all) {
-            if (taskId.equals(rec.taskId) && dateKey.equals(rec.dateKey)) {
-                NativeAlarmScheduler.cancelAlarmByRequestCode(context, rec.requestCode);
-            } else {
-                remaining.add(rec);
-            }
-        }
-        AlarmStore.saveScheduledAlarms(context, remaining);
     }
 }

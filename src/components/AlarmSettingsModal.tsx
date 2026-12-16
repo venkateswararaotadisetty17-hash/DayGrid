@@ -53,6 +53,8 @@ interface AlarmSettingsModalProps {
   pushStatusError: string | null;
   isSendingTestPush: boolean;
   isNativeApp?: boolean;
+  overlayGranted?: boolean;
+  overlayBannerEnabled?: boolean;
   nextAlarm: NextAlarmPreview | null;
   nowMs: number;
   isRinging: boolean;
@@ -60,6 +62,8 @@ interface AlarmSettingsModalProps {
   onEnablePushSync: () => void;
   onTestBackgroundPush: () => void;
   onTestNativeAlarm?: () => void;
+  onToggleOverlayBanner?: (nextEnabled: boolean) => void;
+  onRequestOverlayPermission?: () => void;
   onChangeLeadMinutes: (mins: LeadMinutesOption) => void;
   onToggleRingAtExactStart: () => void;
   onChangeAlarmVolume: (volume: number) => void;
@@ -96,6 +100,8 @@ export function AlarmSettingsModal({
   pushStatusError,
   isSendingTestPush,
   isNativeApp = false,
+  overlayGranted = false,
+  overlayBannerEnabled = true,
   nextAlarm,
   nowMs,
   isRinging,
@@ -103,6 +109,8 @@ export function AlarmSettingsModal({
   onEnablePushSync,
   onTestBackgroundPush,
   onTestNativeAlarm,
+  onToggleOverlayBanner,
+  onRequestOverlayPermission,
   onChangeLeadMinutes,
   onToggleRingAtExactStart,
   onChangeAlarmVolume,
@@ -913,6 +921,64 @@ export function AlarmSettingsModal({
                   Change Tone
                 </button>
               </div>
+
+              {isNativeApp && (
+                <div className="rounded-2xl border border-slate-200/90 dark:border-slate-800 bg-slate-50/75 dark:bg-[#0D131F] p-4 space-y-2.5">
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <p className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                        Show alarm banner over other apps
+                      </p>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                        {overlayGranted
+                          ? 'Displays a large floating Stop Alarm / Mark Done banner at the top of the screen while using other apps.'
+                          : 'Grant Android "Display over other apps" so the alarm banner stays expanded over Instagram, YouTube, or any app.'}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={overlayGranted && overlayBannerEnabled}
+                      aria-label="Show alarm banner over other apps"
+                      onClick={() => {
+                        if (!overlayGranted) {
+                          onRequestOverlayPermission?.();
+                        } else {
+                          onToggleOverlayBanner?.(!overlayBannerEnabled);
+                        }
+                      }}
+                      className="inline-flex items-center justify-center min-h-[36px] min-w-[48px] shrink-0 cursor-pointer rounded-full focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600"
+                    >
+                      <span
+                        className={`relative inline-flex items-center w-11 h-6 rounded-full p-0.5 transition-colors duration-200 ${
+                          overlayGranted && overlayBannerEnabled
+                            ? 'bg-[#2563EB]'
+                            : 'bg-slate-300 dark:bg-slate-700'
+                        }`}
+                      >
+                        <span
+                          className={`w-5 h-5 rounded-full bg-white shadow-sm transform transition-transform duration-200 ${
+                            overlayGranted && overlayBannerEnabled
+                              ? 'translate-x-5'
+                              : 'translate-x-0'
+                          }`}
+                        />
+                      </span>
+                    </button>
+                  </div>
+
+                  {!overlayGranted && (
+                    <button
+                      type="button"
+                      onClick={() => onRequestOverlayPermission?.()}
+                      className="inline-flex items-center justify-center gap-1.5 h-9 px-3.5 rounded-xl text-xs font-semibold bg-[#2563EB] hover:bg-blue-700 text-white transition-colors cursor-pointer"
+                    >
+                      <Smartphone className="w-3.5 h-3.5" />
+                      <span>Enable &ldquo;Display over other apps&rdquo;</span>
+                    </button>
+                  )}
+                </div>
+              )}
 
               {!(isNativeApp || isNativeCapacitorApp()) && (
                 <div className="rounded-2xl border border-emerald-200/80 dark:border-emerald-800/70 bg-emerald-50/70 dark:bg-emerald-950/30 p-4 space-y-2.5">

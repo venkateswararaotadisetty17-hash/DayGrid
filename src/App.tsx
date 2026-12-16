@@ -40,7 +40,9 @@ import {
   isNativeCapacitorApp,
   registerNativeAlarmListeners,
   requestNativeAlarmPermissions,
+  requestNativeOverlayPermission,
   scheduleNativeTestAlarm,
+  setNativeOverlayBannerEnabled,
   stopNativeActiveAlarm,
   syncCustomRingtoneToNative,
   syncNativeTaskAlarms,
@@ -124,6 +126,8 @@ export default function App() {
   const [pushStatusError, setPushStatusError] = useState<string | null>(null);
   const [isSendingTestPush, setIsSendingTestPush] = useState(false);
   const isNativeApp = useMemo(() => isNativeCapacitorApp(), []);
+  const [overlayGranted, setOverlayGranted] = useState(false);
+  const [overlayBannerEnabled, setOverlayBannerEnabled] = useState(true);
   const [availableUpdate, setAvailableUpdate] = useState<AppUpdateInfo | null>(null);
   const [updateBannerDismissed, setUpdateBannerDismissed] = useState(false);
   const inAppBrowser = useMemo(() => detectInAppBrowser(), []);
@@ -246,14 +250,16 @@ export default function App() {
         targetDateKey && /^\d{4}-\d{2}-\d{2}$/.test(targetDateKey)
           ? targetDateKey
           : dateKeyRef.current;
-      const stored =
-        resolvedDate === dateKeyRef.current
-          ? rowsRef.current
-          : loadDaySchedule(resolvedDate);
-      const updated = stored.map((r) => (r.id === taskId ? { ...r, done: true } : r));
+      const stored = loadDaySchedule(resolvedDate);
+      const baseRows =
+        stored.some((r) => r.id === taskId) || resolvedDate !== dateKeyRef.current
+          ? stored
+          : rowsRef.current;
+      const updated = baseRows.map((r) => (r.id === taskId ? { ...r, done: true } : r));
       saveDaySchedule(resolvedDate, updated);
       setStorageVersion((v) => v + 1);
       if (resolvedDate === dateKeyRef.current) {
+        rowsRef.current = updated;
         setRows(updated);
       }
       showToast('Task marked complete.', { tone: 'success' });
@@ -287,6 +293,7 @@ export default function App() {
     });
 
     manager.enabled = alarmEnabled;
+    manager.nativeManaged = isNativeApp;
     manager.leadMinutes = leadMinutes;
     manager.ringAtExactStart = ringAtExactStart;
     manager.ringtoneId = activeRingtoneId;
@@ -316,65 +323,71 @@ export default function App() {
       }
     };
 
+    let isMounted = true;
     let cleanupNativeListeners: (() => void) | null = null;
-    if (isNativeApp) {
-      void registerNativeAlarmListeners({
-        onAlarmStarted: (payload) => {
-          // Silence WebView Web Audio so native AlarmForegroundService USAGE_ALARM MediaPlayer plays cleanly with zero echo
-          manager.audio.stop();
-          setAudioBlocked(false);
-          setIsAlarmSettingsOpen(false);
-          if (payload.taskId && payload.taskId !== 'test-alarm' && payload.dateKey) {
-            focusAndHighlightTask(payload.dateKey, payload.taskId);
+    const nativeListenersReady = isNativeApp
+      ? registerNativeAlarmListeners({
+          onAlarmStarted: (payload) => {
+            // Silence WebView Web Audio so native AlarmForegroundService USAGE_ALARM MediaPlayer plays cleanly with zero echo
+            manager.audio.stop();
+            setAudioBlocked(false);
+            setIsAlarmSettingsOpen(false);
+            if (payload.taskId && payload.taskId !== 'test-alarm' && payload.dateKey) {
+              focusAndHighlightTask(payload.dateKey, payload.taskId);
+            }
+            setActiveAlarm({
+              id: payload.taskId || payload.id || 'native-alarm',
+              dateKey: payload.dateKey || dateKeyRef.current,
+              startTime: payload.startTime || '',
+              title: payload.title || 'DayGrid Scheduled Alarm',
+              reason: payload.reason || 'Ringing on Android Alarm audio stream — tap Stop / Dismiss when ready.',
+              leadMinutes: payload.leadMinutes || 0,
+              stage: payload.stage || (payload.leadMinutes > 0 ? 'pre_alarm' : 'exact_start'),
+              soundMode:
+                payload.ringtoneId === 'GENTLE_CHIME' || payload.ringtoneId === 'SOFT_ZEN'
+                  ? 'GENTLE_CHIME'
+                  : 'LOUD_ALARM',
+              ringtoneId: payload.ringtoneId || manager.ringtoneId,
+              isTest: Boolean(payload.isTest),
+              fromPush: true,
+            });
+          },
+          onAlarmStopped: () => {
+            manager.audio.stop();
+            setAudioBlocked(false);
+            setActiveAlarm(null);
+          },
+          onMarkTaskDone: ({ taskId, dateKey: targetDateKey }) => {
+            manager.audio.stop();
+            setAudioBlocked(false);
+            setActiveAlarm(null);
+            if (taskId && taskId !== 'test-alarm') {
+              markTaskDoneById(targetDateKey, taskId);
+            }
+          },
+          onOpenToday: (targetDateKey) => {
+            const resolvedToday = targetDateKey && /^\d{4}-\d{2}-\d{2}$/.test(targetDateKey)
+              ? targetDateKey
+              : getTodayKey();
+            setIsAlarmSettingsOpen(false);
+            setIsMonthlyOverviewOpen(false);
+            setDateKey(resolvedToday);
+            setRows(loadDaySchedule(resolvedToday));
+            setSearchQuery('');
+            setStatusFilter('all');
+            setCategoryFilter('All');
+          },
+        }).then((dispose) => {
+          if (!isMounted) {
+            dispose();
+          } else {
+            cleanupNativeListeners = dispose;
           }
-          setActiveAlarm({
-            id: payload.taskId || payload.id || 'native-alarm',
-            dateKey: payload.dateKey || dateKeyRef.current,
-            startTime: payload.startTime || '',
-            title: payload.title || 'DayGrid Scheduled Alarm',
-            reason: payload.reason || 'Ringing on Android Alarm audio stream — tap Stop / Dismiss when ready.',
-            leadMinutes: payload.leadMinutes || 0,
-            stage: payload.stage || (payload.leadMinutes > 0 ? 'pre_alarm' : 'exact_start'),
-            soundMode:
-              payload.ringtoneId === 'GENTLE_CHIME' || payload.ringtoneId === 'SOFT_ZEN'
-                ? 'GENTLE_CHIME'
-                : 'LOUD_ALARM',
-            ringtoneId: payload.ringtoneId || manager.ringtoneId,
-            isTest: Boolean(payload.isTest),
-            fromPush: true,
-          });
-        },
-        onAlarmStopped: () => {
-          manager.audio.stop();
-          setAudioBlocked(false);
-          setActiveAlarm(null);
-        },
-        onMarkTaskDone: ({ taskId, dateKey: targetDateKey }) => {
-          manager.audio.stop();
-          setAudioBlocked(false);
-          setActiveAlarm(null);
-          if (taskId && taskId !== 'test-alarm') {
-            markTaskDoneById(targetDateKey, taskId);
-          }
-        },
-        onOpenToday: (targetDateKey) => {
-          const resolvedToday = targetDateKey && /^\d{4}-\d{2}-\d{2}$/.test(targetDateKey)
-            ? targetDateKey
-            : getTodayKey();
-          setIsAlarmSettingsOpen(false);
-          setIsMonthlyOverviewOpen(false);
-          setDateKey(resolvedToday);
-          setRows(loadDaySchedule(resolvedToday));
-          setSearchQuery('');
-          setStatusFilter('all');
-          setCategoryFilter('All');
-        },
-      }).then((dispose) => {
-        cleanupNativeListeners = dispose;
-      });
-    }
+        })
+      : Promise.resolve();
 
     void manager.init().then(async () => {
+      await nativeListenersReady;
       await manager.syncTasks(buildManagerTasks(dateKeyRef.current, rowsRef.current));
       handleRingQueryParam();
 
@@ -382,6 +395,8 @@ export default function App() {
         if (alarmEnabled) {
           const perms = await requestNativeAlarmPermissions();
           setNotificationPermission(perms.displayGranted ? 'granted' : 'denied');
+          setOverlayGranted(perms.overlayGranted);
+          setOverlayBannerEnabled(perms.overlayBannerEnabled);
           if (perms.displayGranted) {
             void syncNativeTaskAlarms({
               loadDay: loadDaySchedule,
@@ -397,6 +412,8 @@ export default function App() {
         } else {
           const perms = await getNativeAlarmPermissionStatus();
           setNotificationPermission(perms.displayGranted ? 'granted' : 'default');
+          setOverlayGranted(perms.overlayGranted);
+          setOverlayBannerEnabled(perms.overlayBannerEnabled);
         }
         return;
       }
@@ -452,6 +469,7 @@ export default function App() {
     }, 1_000);
 
     return () => {
+      isMounted = false;
       window.removeEventListener('pointerdown', handleUnlockGesture);
       window.removeEventListener('touchstart', handleUnlockGesture);
       window.removeEventListener('keydown', handleUnlockGesture);
@@ -598,18 +616,27 @@ export default function App() {
     };
   }, [isNativeApp]);
 
-  // Refresh permission state whenever settings open
+  // Refresh permission state whenever settings open or app regains focus
   useEffect(() => {
-    if (isAlarmSettingsOpen) {
+    const refreshPermissions = () => {
       if (isNativeApp) {
         void getNativeAlarmPermissionStatus().then((perms) => {
           setNotificationPermission(perms.displayGranted ? 'granted' : 'denied');
+          setOverlayGranted(perms.overlayGranted);
+          setOverlayBannerEnabled(perms.overlayBannerEnabled);
         });
       } else {
         setNotificationPermission(getNotificationPermission());
       }
+    };
+
+    if (isAlarmSettingsOpen) {
+      refreshPermissions();
       setNowMs(Date.now());
+      window.addEventListener('focus', refreshPermissions);
+      return () => window.removeEventListener('focus', refreshPermissions);
     }
+    return undefined;
   }, [isAlarmSettingsOpen, isNativeApp]);
 
   // Sync dark mode class on <html>
@@ -932,6 +959,27 @@ export default function App() {
     ringAtExactStart,
     showToast,
   ]);
+
+  const handleRequestOverlayPermission = useCallback(async () => {
+    const res = await requestNativeOverlayPermission();
+    setOverlayGranted(res.overlayGranted);
+    setOverlayBannerEnabled(res.overlayBannerEnabled);
+  }, []);
+
+  const handleToggleOverlayBanner = useCallback(
+    async (nextEnabled: boolean) => {
+      const res = await setNativeOverlayBannerEnabled(nextEnabled);
+      setOverlayGranted(res.overlayGranted);
+      setOverlayBannerEnabled(res.overlayBannerEnabled);
+      showToast(
+        res.overlayBannerEnabled
+          ? 'Floating alarm banner over other apps enabled.'
+          : 'Floating alarm banner over other apps disabled.',
+        { tone: 'neutral' }
+      );
+    },
+    [showToast]
+  );
 
   const handleTestNativeAlarm = useCallback(async () => {
     await managerRef.current?.audio.unlock();
@@ -1603,6 +1651,8 @@ export default function App() {
         pushStatusError={pushStatusError}
         isSendingTestPush={isSendingTestPush}
         isNativeApp={isNativeApp}
+        overlayGranted={overlayGranted}
+        overlayBannerEnabled={overlayBannerEnabled}
         nextAlarm={nextAlarm}
         nowMs={nowMs}
         isRinging={Boolean(activeAlarm)}
@@ -1610,6 +1660,8 @@ export default function App() {
         onEnablePushSync={() => void handleEnablePushSync()}
         onTestBackgroundPush={() => void handleTestBackgroundPush()}
         onTestNativeAlarm={() => void handleTestNativeAlarm()}
+        onToggleOverlayBanner={(nextEnabled) => void handleToggleOverlayBanner(nextEnabled)}
+        onRequestOverlayPermission={() => void handleRequestOverlayPermission()}
         onChangeLeadMinutes={handleChangeLeadMinutes}
         onToggleRingAtExactStart={handleToggleRingAtExactStart}
         onChangeAlarmVolume={handleChangeAlarmVolume}

@@ -1,3 +1,4 @@
+import { useEffect, useRef, useState } from 'react';
 import { BellRing, Check, Clock, Music, Timer, Volume2, VolumeX } from 'lucide-react';
 import { ActiveAlarmAlert } from '../types/schedule';
 import { formatPreciseCountdown, formatTime12h, getTaskTriggerTimestamp } from '../utils/storage';
@@ -37,6 +38,66 @@ export function AlarmRingingModal({
       : null;
   const msUntilActualStart =
     exactStartMs && exactStartMs > nowMs ? exactStartMs - nowMs : null;
+
+  const trackRef = useRef<HTMLDivElement>(null);
+  const startXRef = useRef<number | null>(null);
+  const maxOffsetRef = useRef<number>(96);
+  const [dragX, setDragX] = useState(0);
+  const [isDragging, setIsDragging] = useState(false);
+
+  useEffect(() => {
+    setDragX(0);
+    setIsDragging(false);
+    startXRef.current = null;
+  }, [alert.id, alert.stage]);
+
+  const commitSwipe = (direction: 'left' | 'right') => {
+    setDragX(0);
+    setIsDragging(false);
+    startXRef.current = null;
+    if (direction === 'left') {
+      onStopAlarm();
+    } else if (canMarkDone && onMarkTaskDone) {
+      onMarkTaskDone(alert.dateKey, alert.id);
+    } else {
+      onStopAlarm();
+    }
+  };
+
+  const handleThumbPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    e.stopPropagation();
+    const trackEl = trackRef.current;
+    if (trackEl) {
+      maxOffsetRef.current = Math.max(48, (trackEl.clientWidth - 56) / 2);
+    }
+    startXRef.current = e.clientX;
+    setIsDragging(true);
+    e.currentTarget.setPointerCapture(e.pointerId);
+  };
+
+  const handleThumbPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!isDragging || startXRef.current === null) return;
+    const maxOffset = maxOffsetRef.current;
+    const dx = Math.max(-maxOffset, Math.min(maxOffset, e.clientX - startXRef.current));
+    setDragX(dx);
+  };
+
+  const handleThumbPointerEnd = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!isDragging) return;
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    }
+    const threshold = maxOffsetRef.current * 0.55;
+    if (dragX <= -threshold) {
+      commitSwipe('left');
+    } else if (dragX >= threshold) {
+      commitSwipe('right');
+    } else {
+      setDragX(0);
+      setIsDragging(false);
+      startXRef.current = null;
+    }
+  };
 
   const handleOverlayTap = () => {
     if (audioBlocked && onUnlockSound) {
@@ -178,30 +239,89 @@ export function AlarmRingingModal({
             </div>
           )}
 
-          <div className="space-y-2.5 pt-1">
-            <button
-              type="button"
-              onClick={onStopAlarm}
-              className={`w-full h-14 rounded-2xl text-base font-bold active:scale-[0.99] text-white inline-flex items-center justify-center gap-2.5 shadow-sm transition-all cursor-pointer ${
-                isLoud
-                  ? 'bg-red-600 hover:bg-red-700 focus-visible:outline-red-600'
-                  : 'bg-[#2563EB] hover:bg-blue-700 focus-visible:outline-blue-600'
-              }`}
-            >
-              <VolumeX className="w-5 h-5" />
-              <span>Stop / Dismiss Alarm</span>
-            </button>
+          <div className="space-y-3 pt-1">
+            {/* Incoming-Call-Style Horizontal Swipe Control */}
+            <div className="space-y-1.5">
+              <p className="text-[11px] font-semibold text-center text-slate-500 dark:text-slate-400">
+                {canMarkDone
+                  ? 'Swipe left to Stop Alarm · Swipe right for Mark Done'
+                  : 'Swipe left or right to Stop Alarm'}
+              </p>
+              <div
+                ref={trackRef}
+                className="relative h-14 rounded-full bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 flex items-center justify-between px-4 select-none touch-none overflow-hidden"
+              >
+                <span
+                  className="text-xs font-bold text-red-600 dark:text-red-400 transition-opacity"
+                  style={{ opacity: dragX > 12 ? 0.35 : 1 }}
+                >
+                  ← Stop Alarm
+                </span>
+                <span
+                  className="text-xs font-bold text-emerald-600 dark:text-emerald-400 transition-opacity"
+                  style={{ opacity: dragX < -12 ? 0.35 : 1 }}
+                >
+                  {canMarkDone ? 'Mark Done →' : 'Dismiss →'}
+                </span>
 
-            {canMarkDone && onMarkTaskDone && (
+                <div
+                  role="slider"
+                  tabIndex={0}
+                  aria-label="Swipe left to stop alarm or swipe right to mark done"
+                  aria-valuemin={-100}
+                  aria-valuemax={100}
+                  aria-valuenow={Math.round((dragX / Math.max(1, maxOffsetRef.current)) * 100)}
+                  onPointerDown={handleThumbPointerDown}
+                  onPointerMove={handleThumbPointerMove}
+                  onPointerUp={handleThumbPointerEnd}
+                  onPointerCancel={handleThumbPointerEnd}
+                  onKeyDown={(e) => {
+                    if (e.key === 'ArrowLeft') commitSwipe('left');
+                    if (e.key === 'ArrowRight') commitSwipe('right');
+                  }}
+                  style={{
+                    transform: `translate3d(calc(-50% + ${dragX}px), -50%, 0)`,
+                    transition: isDragging ? 'none' : 'transform 180ms ease-out',
+                  }}
+                  className={`absolute left-1/2 top-1/2 w-11 h-11 rounded-full shadow-md flex items-center justify-center cursor-grab active:cursor-grabbing ${
+                    dragX < -24
+                      ? 'bg-red-600 text-white ring-4 ring-red-400/40'
+                      : dragX > 24
+                        ? 'bg-emerald-600 text-white ring-4 ring-emerald-400/40'
+                        : 'bg-white dark:bg-slate-800 text-[#2563EB] dark:text-blue-400 ring-2 ring-blue-500/40'
+                  }`}
+                >
+                  <BellRing className="w-5 h-5" />
+                </div>
+              </div>
+            </div>
+
+            {/* Two-Button Tap Fallback Row */}
+            <div className={`grid gap-2.5 ${canMarkDone && onMarkTaskDone ? 'grid-cols-2' : 'grid-cols-1'}`}>
               <button
                 type="button"
-                onClick={() => onMarkTaskDone(alert.dateKey, alert.id)}
-                className="w-full h-12 rounded-2xl text-sm font-semibold bg-emerald-50 dark:bg-emerald-950/50 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 text-emerald-700 dark:text-emerald-300 border border-emerald-200/80 dark:border-emerald-800/70 inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                onClick={onStopAlarm}
+                className={`h-12 rounded-2xl text-sm font-bold active:scale-[0.99] text-white inline-flex items-center justify-center gap-2 shadow-sm transition-all cursor-pointer ${
+                  isLoud
+                    ? 'bg-red-600 hover:bg-red-700 focus-visible:outline-red-600'
+                    : 'bg-[#2563EB] hover:bg-blue-700 focus-visible:outline-blue-600'
+                }`}
               >
-                <Check className="w-4 h-4" />
-                <span>Mark Done</span>
+                <VolumeX className="w-4 h-4" />
+                <span>Stop Alarm</span>
               </button>
-            )}
+
+              {canMarkDone && onMarkTaskDone && (
+                <button
+                  type="button"
+                  onClick={() => onMarkTaskDone(alert.dateKey, alert.id)}
+                  className="h-12 rounded-2xl text-sm font-bold active:scale-[0.99] bg-emerald-600 hover:bg-emerald-700 text-white inline-flex items-center justify-center gap-1.5 shadow-sm transition-all cursor-pointer"
+                >
+                  <Check className="w-4 h-4" />
+                  <span>Mark Done</span>
+                </button>
+              )}
+            </div>
           </div>
         </div>
       </div>

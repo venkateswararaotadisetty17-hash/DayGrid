@@ -28,6 +28,7 @@ public final class AlarmStore {
     private static final String KEY_DAILY_TASKS_JSON = "daily_tasks_snapshot_json";
     private static final String KEY_CONGRATULATED_DATE = "congratulated_date";
     private static final String KEY_PENDING_OPEN_TODAY = "pending_open_today";
+    private static final String KEY_OVERLAY_BANNER_ENABLED = "overlay_banner_enabled";
     private static final String CUSTOM_DIR = "daygrid_custom_ringtones";
 
     private AlarmStore() {}
@@ -173,6 +174,14 @@ public final class AlarmStore {
         return prefs(context).getFloat(KEY_VOLUME, 1.0f);
     }
 
+    public static boolean isOverlayBannerEnabled(Context context) {
+        return prefs(context).getBoolean(KEY_OVERLAY_BANNER_ENABLED, true);
+    }
+
+    public static void setOverlayBannerEnabled(Context context, boolean enabled) {
+        prefs(context).edit().putBoolean(KEY_OVERLAY_BANNER_ENABLED, enabled).apply();
+    }
+
     public static List<AlarmRecord> getScheduledAlarms(Context context) {
         List<AlarmRecord> list = new ArrayList<>();
         String raw = prefs(context).getString(KEY_ALARMS_JSON, "[]");
@@ -221,23 +230,51 @@ public final class AlarmStore {
     public static void addPendingDoneTask(Context context, String taskId, String dateKey) {
         if (taskId == null || taskId.isEmpty() || dateKey == null || dateKey.isEmpty()) return;
         try {
-            JSONArray arr = new JSONArray(prefs(context).getString(KEY_PENDING_DONE_JSON, "[]"));
+            SharedPreferences p = prefs(context);
+            JSONArray arr = new JSONArray(p.getString(KEY_PENDING_DONE_JSON, "[]"));
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject existing = arr.optJSONObject(i);
+                if (existing != null &&
+                    taskId.equals(existing.optString("taskId")) &&
+                    dateKey.equals(existing.optString("dateKey"))) {
+                    return;
+                }
+            }
             JSONObject item = new JSONObject();
             item.put("taskId", taskId);
             item.put("dateKey", dateKey);
             arr.put(item);
-            prefs(context).edit().putString(KEY_PENDING_DONE_JSON, arr.toString()).apply();
+            p.edit().putString(KEY_PENDING_DONE_JSON, arr.toString()).commit();
         } catch (JSONException ignored) {}
     }
 
     public static JSONArray consumePendingDoneTasks(Context context) {
         SharedPreferences p = prefs(context);
         String raw = p.getString(KEY_PENDING_DONE_JSON, "[]");
-        p.edit().remove(KEY_PENDING_DONE_JSON).apply();
+        p.edit().remove(KEY_PENDING_DONE_JSON).commit();
         try {
             return new JSONArray(raw);
         } catch (JSONException e) {
             return new JSONArray();
+        }
+    }
+
+    public static String formatTime12h(String startTime) {
+        if (startTime == null) return "";
+        String trimmed = startTime.trim();
+        if (trimmed.isEmpty()) return "";
+        String[] parts = trimmed.split(":");
+        if (parts.length != 2) return trimmed;
+        try {
+            int hour24 = Integer.parseInt(parts[0]);
+            int minute = Integer.parseInt(parts[1]);
+            if (hour24 < 0 || hour24 > 23 || minute < 0 || minute > 59) return trimmed;
+            String amPm = hour24 >= 12 ? "PM" : "AM";
+            int hour12 = hour24 % 12;
+            if (hour12 == 0) hour12 = 12;
+            return String.format(Locale.US, "%d:%02d %s", hour12, minute, amPm);
+        } catch (NumberFormatException e) {
+            return trimmed;
         }
     }
 

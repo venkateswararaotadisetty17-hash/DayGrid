@@ -4,4 +4,10 @@
     <string name="title_activity_main">DayGrid</string>
     <string name="package_name">site.daygrid.app</string>
     <string name="custom_url_scheme">site.daygrid.app</string>
+    <string name="alarm_action_stop">Stop Alarm</string>
+    <string name="alarm_action_mark_done">Mark Done</string>
+    <string name="daygrid_task_alarm_header">DAYGRID TASK ALARM</string>
+    <string name="alarm_swipe_hint">Swipe left to Stop · Swipe right for Mark Done</string>
+    <string name="alarm_swipe_stop_label">← Stop Alarm</string>
+    <string name="alarm_swipe_done_label">Mark Done →</string>
 </resources>

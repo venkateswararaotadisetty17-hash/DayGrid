@@ -64,6 +64,7 @@ export class NotificationManager {
     this._swMessageHandler = null;
     this._unsubscribeBlocked = null;
     this.enabled = false;
+    this.nativeManaged = false;
     this.leadMinutes = 5;
     this.ringAtExactStart = true;
     this.ringtoneId = 'LOUD_ALARM';
@@ -286,7 +287,7 @@ export class NotificationManager {
   }
 
   _checkDueNow() {
-    if (!this.enabled) return;
+    if (!this.enabled || this.nativeManaged) return;
     const now = Date.now();
 
     for (const task of this.tasks) {

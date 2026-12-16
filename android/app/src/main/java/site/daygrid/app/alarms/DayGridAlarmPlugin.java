@@ -36,6 +36,11 @@ public class DayGridAlarmPlugin extends Plugin {
 
     public static final String NOTIFICATIONS_ALIAS = "notifications";
     private static volatile DayGridAlarmPlugin activeInstance;
+    private static volatile boolean appInForeground = false;
+
+    public static boolean isAppInForeground() {
+        return appInForeground;
+    }
 
     @Override
     public void load() {
@@ -45,7 +50,21 @@ public class DayGridAlarmPlugin extends Plugin {
     }
 
     @Override
+    protected void handleOnResume() {
+        super.handleOnResume();
+        appInForeground = true;
+        notifyListeners("nativeAppResumed", new JSObject(), false);
+    }
+
+    @Override
+    protected void handleOnPause() {
+        appInForeground = false;
+        super.handleOnPause();
+    }
+
+    @Override
     protected void handleOnDestroy() {
+        appInForeground = false;
         if (activeInstance == this) {
             activeInstance = null;
         }
@@ -133,11 +152,35 @@ public class DayGridAlarmPlugin extends Plugin {
             NotificationManager nm = (NotificationManager) getContext().getSystemService(Context.NOTIFICATION_SERVICE);
             fullScreenGranted = nm == null || nm.canUseFullScreenIntent();
         }
+        boolean overlayGranted = Settings.canDrawOverlays(getContext());
+        boolean overlayBannerEnabled = AlarmStore.isOverlayBannerEnabled(getContext());
         JSObject ret = new JSObject();
         ret.put("displayGranted", notificationsGranted);
         ret.put("exactAlarmGranted", exactGranted);
         ret.put("fullScreenGranted", fullScreenGranted);
+        ret.put("overlayGranted", overlayGranted);
+        ret.put("overlayBannerEnabled", overlayBannerEnabled);
         return ret;
+    }
+
+    @PluginMethod
+    public void requestOverlayPermission(PluginCall call) {
+        if (!Settings.canDrawOverlays(getContext())) {
+            Intent intent = new Intent(
+                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                Uri.parse("package:" + getContext().getPackageName())
+            );
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            getContext().startActivity(intent);
+        }
+        call.resolve(buildPermissionStatusObject());
+    }
+
+    @PluginMethod
+    public void setOverlayBannerEnabled(PluginCall call) {
+        boolean enabled = call.getBoolean("enabled", true);
+        AlarmStore.setOverlayBannerEnabled(getContext(), enabled);
+        call.resolve(buildPermissionStatusObject());
     }
 
     @PluginMethod

@@ -5,8 +5,11 @@ import android.app.PendingIntent;
 import android.content.Context;
 import android.content.Intent;
 import android.os.Build;
+import java.text.SimpleDateFormat;
 import java.util.ArrayList;
+import java.util.Date;
 import java.util.List;
+import java.util.Locale;
 import site.daygrid.app.MainActivity;
 
 public final class NativeAlarmScheduler {
@@ -135,12 +138,13 @@ public final class NativeAlarmScheduler {
         Context appContext = context.getApplicationContext();
         AlarmStore.saveAudioPreferences(appContext, ringtoneId, volume);
         long triggerAtMs = System.currentTimeMillis() + Math.max(1, delaySeconds) * 1000L;
+        String formattedStartTime = new SimpleDateFormat("HH:mm", Locale.US).format(new Date(triggerAtMs));
         AlarmStore.AlarmRecord testAlarm = new AlarmStore.AlarmRecord(
             "daygrid::native-test-alarm",
             TEST_ALARM_REQUEST_CODE,
             "test-alarm",
-            "",
-            "",
+            AlarmStore.getTodayDateKey(),
+            formattedStartTime,
             "DayGrid Native Alarm Test",
             "60s continuous AlarmManager + USAGE_ALARM test",
             "exact_start",

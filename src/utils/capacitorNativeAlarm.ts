@@ -11,7 +11,7 @@ import {
   shiftDateKey,
 } from './storage';
 
-export const DAYGRID_ALARM_CHANNEL_ID = 'daygrid_alarm_channel_v2';
+export const DAYGRID_ALARM_CHANNEL_ID = 'daygrid_alarm_synced_v3';
 export const DAYGRID_MILESTONE_CHANNEL_ID = 'daygrid_milestone_channel_v1';
 const DAY_KEY_PREFIX = 'daysheet:day:';
 const MAX_CONCURRENT_NATIVE_ALARMS = 64;
@@ -50,6 +50,8 @@ interface DayGridAlarmPluginInterface {
     displayGranted: boolean;
     exactAlarmGranted: boolean;
     fullScreenGranted: boolean;
+    overlayGranted: boolean;
+    overlayBannerEnabled: boolean;
   }>;
   requestAlarmPermissions(options?: {
     promptExactAlarmSettings?: boolean;
@@ -57,6 +59,22 @@ interface DayGridAlarmPluginInterface {
     displayGranted: boolean;
     exactAlarmGranted: boolean;
     fullScreenGranted: boolean;
+    overlayGranted: boolean;
+    overlayBannerEnabled: boolean;
+  }>;
+  requestOverlayPermission(): Promise<{
+    displayGranted: boolean;
+    exactAlarmGranted: boolean;
+    fullScreenGranted: boolean;
+    overlayGranted: boolean;
+    overlayBannerEnabled: boolean;
+  }>;
+  setOverlayBannerEnabled(options: { enabled: boolean }): Promise<{
+    displayGranted: boolean;
+    exactAlarmGranted: boolean;
+    fullScreenGranted: boolean;
+    overlayGranted: boolean;
+    overlayBannerEnabled: boolean;
   }>;
   syncAlarms(options: {
     alarmEnabled: boolean;
@@ -104,6 +122,10 @@ interface DayGridAlarmPluginInterface {
   addListener(
     eventName: 'nativeOpenToday',
     listenerFunc: (payload: { dateKey: string }) => void
+  ): Promise<PluginListenerHandle>;
+  addListener(
+    eventName: 'nativeAppResumed',
+    listenerFunc: () => void
   ): Promise<PluginListenerHandle>;
 }
 
@@ -203,18 +225,36 @@ async function clearLegacyLocalNotificationsOnce(): Promise<void> {
 export async function getNativeAlarmPermissionStatus(): Promise<{
   displayGranted: boolean;
   exactAlarmGranted: boolean;
+  fullScreenGranted: boolean;
+  overlayGranted: boolean;
+  overlayBannerEnabled: boolean;
 }> {
   if (!isNativeAndroidApp()) {
-    return { displayGranted: false, exactAlarmGranted: false };
+    return {
+      displayGranted: false,
+      exactAlarmGranted: false,
+      fullScreenGranted: false,
+      overlayGranted: false,
+      overlayBannerEnabled: false,
+    };
   }
   try {
     const res = await DayGridAlarm.getPermissionStatus();
     return {
       displayGranted: Boolean(res.displayGranted),
       exactAlarmGranted: Boolean(res.exactAlarmGranted),
+      fullScreenGranted: Boolean(res.fullScreenGranted),
+      overlayGranted: Boolean(res.overlayGranted),
+      overlayBannerEnabled: Boolean(res.overlayBannerEnabled),
     };
   } catch {
-    return { displayGranted: false, exactAlarmGranted: false };
+    return {
+      displayGranted: false,
+      exactAlarmGranted: false,
+      fullScreenGranted: false,
+      overlayGranted: false,
+      overlayBannerEnabled: false,
+    };
   }
 }
 
@@ -223,9 +263,18 @@ export async function requestNativeAlarmPermissions(options?: {
 }): Promise<{
   displayGranted: boolean;
   exactAlarmGranted: boolean;
+  fullScreenGranted: boolean;
+  overlayGranted: boolean;
+  overlayBannerEnabled: boolean;
 }> {
   if (!isNativeAndroidApp()) {
-    return { displayGranted: false, exactAlarmGranted: false };
+    return {
+      displayGranted: false,
+      exactAlarmGranted: false,
+      fullScreenGranted: false,
+      overlayGranted: false,
+      overlayBannerEnabled: false,
+    };
   }
   try {
     const res = await DayGridAlarm.requestAlarmPermissions({
@@ -234,9 +283,54 @@ export async function requestNativeAlarmPermissions(options?: {
     return {
       displayGranted: Boolean(res.displayGranted),
       exactAlarmGranted: Boolean(res.exactAlarmGranted),
+      fullScreenGranted: Boolean(res.fullScreenGranted),
+      overlayGranted: Boolean(res.overlayGranted),
+      overlayBannerEnabled: Boolean(res.overlayBannerEnabled),
     };
   } catch {
-    return { displayGranted: false, exactAlarmGranted: false };
+    return {
+      displayGranted: false,
+      exactAlarmGranted: false,
+      fullScreenGranted: false,
+      overlayGranted: false,
+      overlayBannerEnabled: false,
+    };
+  }
+}
+
+export async function requestNativeOverlayPermission(): Promise<{
+  overlayGranted: boolean;
+  overlayBannerEnabled: boolean;
+}> {
+  if (!isNativeAndroidApp()) {
+    return { overlayGranted: false, overlayBannerEnabled: false };
+  }
+  try {
+    const res = await DayGridAlarm.requestOverlayPermission();
+    return {
+      overlayGranted: Boolean(res.overlayGranted),
+      overlayBannerEnabled: Boolean(res.overlayBannerEnabled),
+    };
+  } catch {
+    return { overlayGranted: false, overlayBannerEnabled: false };
+  }
+}
+
+export async function setNativeOverlayBannerEnabled(enabled: boolean): Promise<{
+  overlayGranted: boolean;
+  overlayBannerEnabled: boolean;
+}> {
+  if (!isNativeAndroidApp()) {
+    return { overlayGranted: false, overlayBannerEnabled: false };
+  }
+  try {
+    const res = await DayGridAlarm.setOverlayBannerEnabled({ enabled });
+    return {
+      overlayGranted: Boolean(res.overlayGranted),
+      overlayBannerEnabled: Boolean(res.overlayBannerEnabled),
+    };
+  } catch {
+    return { overlayGranted: false, overlayBannerEnabled: false };
   }
 }
 
@@ -565,6 +659,14 @@ export async function registerNativeAlarmListeners(
       }
     );
     handles.push(openTodayHandle);
+
+    const resumedHandle = await DayGridAlarm.addListener(
+      'nativeAppResumed',
+      () => {
+        void reconcileNativeAlarmState(callbacks);
+      }
+    );
+    handles.push(resumedHandle);
   } catch {
     // Ignore listener setup errors outside native runtime
   }
@@ -574,11 +676,16 @@ export async function registerNativeAlarmListeners(
       void reconcileNativeAlarmState(callbacks);
     }
   };
+  const handleFocus = () => {
+    void reconcileNativeAlarmState(callbacks);
+  };
   document.addEventListener('visibilitychange', handleVisibility);
-  void reconcileNativeAlarmState(callbacks);
+  window.addEventListener('focus', handleFocus);
+  await reconcileNativeAlarmState(callbacks);
 
   return () => {
     document.removeEventListener('visibilitychange', handleVisibility);
+    window.removeEventListener('focus', handleFocus);
     for (const handle of handles) {
       void handle.remove().catch(() => undefined);
     }

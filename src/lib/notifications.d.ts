@@ -44,6 +44,7 @@ export declare class NotificationManager {
   audio: AlarmAudioEngine;
   swRegistration: ServiceWorkerRegistration | null;
   enabled: boolean;
+  nativeManaged: boolean;
   leadMinutes: number;
   ringAtExactStart: boolean;
   ringtoneId: string;
