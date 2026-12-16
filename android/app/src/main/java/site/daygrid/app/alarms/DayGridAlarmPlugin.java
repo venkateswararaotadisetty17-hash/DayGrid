@@ -4,16 +4,20 @@ import android.Manifest;
 import android.app.NotificationManager;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.os.Build;
 import android.provider.Settings;
+import androidx.activity.result.ActivityResult;
 import androidx.core.app.NotificationManagerCompat;
+import androidx.core.content.ContextCompat;
 import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.PermissionState;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
+import com.getcapacitor.annotation.ActivityCallback;
 import com.getcapacitor.annotation.CapacitorPlugin;
 import com.getcapacitor.annotation.Permission;
 import com.getcapacitor.annotation.PermissionCallback;
@@ -104,9 +108,106 @@ public class DayGridAlarmPlugin extends Plugin {
         return true;
     }
 
+    public static void emitPermissionsUpdated(JSObject permissions) {
+        DayGridAlarmPlugin instance = activeInstance;
+        if (instance == null || permissions == null) return;
+        instance.notifyListeners("alarmPermissionsUpdated", permissions, false);
+    }
+
+    public static JSObject getPermissionStatusSnapshot(Context context) {
+        Context appContext = context.getApplicationContext();
+        boolean notificationsEnabled = NotificationManagerCompat.from(appContext).areNotificationsEnabled();
+        boolean notificationsGranted = notificationsEnabled;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            boolean postGranted = ContextCompat.checkSelfPermission(
+                appContext,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED;
+            notificationsGranted = postGranted && notificationsEnabled;
+        }
+        boolean exactGranted =
+            Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
+            NativeAlarmScheduler.canScheduleExact(appContext);
+        boolean fullScreenGranted = true;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            NotificationManager nm = (NotificationManager) appContext.getSystemService(Context.NOTIFICATION_SERVICE);
+            fullScreenGranted = nm == null || nm.canUseFullScreenIntent();
+        }
+        boolean overlayGranted =
+            Build.VERSION.SDK_INT < Build.VERSION_CODES.M || Settings.canDrawOverlays(appContext);
+        boolean overlayBannerEnabled = AlarmStore.isOverlayBannerEnabled(appContext);
+        JSObject ret = new JSObject();
+        ret.put("notificationsGranted", notificationsGranted);
+        ret.put("displayGranted", notificationsGranted);
+        ret.put("exactAlarmGranted", exactGranted);
+        ret.put("fullScreenGranted", fullScreenGranted);
+        ret.put("overlayGranted", overlayGranted);
+        ret.put("overlayBannerEnabled", overlayBannerEnabled);
+        return ret;
+    }
+
     @PluginMethod
     public void getPermissionStatus(PluginCall call) {
         call.resolve(buildPermissionStatusObject());
+    }
+
+    @PluginMethod
+    public void requestNotificationPermission(PluginCall call) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            PermissionState state = getPermissionState(NOTIFICATIONS_ALIAS);
+            if (state == PermissionState.GRANTED) {
+                if (!NotificationManagerCompat.from(getContext()).areNotificationsEnabled()) {
+                    launchNotificationSettingsForResult(call);
+                    return;
+                }
+                JSObject status = buildPermissionStatusObject();
+                emitPermissionsUpdated(status);
+                call.resolve(status);
+                return;
+            }
+            if (state == PermissionState.DENIED) {
+                launchNotificationSettingsForResult(call);
+                return;
+            }
+            requestPermissionForAlias(NOTIFICATIONS_ALIAS, call, "onSingleNotificationPermissionResult");
+            return;
+        }
+
+        if (!NotificationManagerCompat.from(getContext()).areNotificationsEnabled()) {
+            launchNotificationSettingsForResult(call);
+            return;
+        }
+        JSObject status = buildPermissionStatusObject();
+        emitPermissionsUpdated(status);
+        call.resolve(status);
+    }
+
+    @PermissionCallback
+    private void onSingleNotificationPermissionResult(PluginCall call) {
+        if (call == null) return;
+        JSObject status = buildPermissionStatusObject();
+        emitPermissionsUpdated(status);
+        call.resolve(status);
+    }
+
+    private void launchNotificationSettingsForResult(PluginCall call) {
+        Intent intent = new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+            .putExtra(Settings.EXTRA_APP_PACKAGE, getContext().getPackageName());
+        if (intent.resolveActivity(getContext().getPackageManager()) == null) {
+            intent = new Intent(
+                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                Uri.parse("package:" + getContext().getPackageName())
+            );
+        }
+        startActivityForResult(call, intent, "onAppNotificationSettingsResult");
+    }
+
+    @ActivityCallback
+    private void onAppNotificationSettingsResult(PluginCall call, ActivityResult result) {
+        if (call == null) return;
+        JSObject status = buildPermissionStatusObject();
+        emitPermissionsUpdated(status);
+        call.resolve(status);
     }
 
     @PluginMethod
@@ -126,7 +227,9 @@ public class DayGridAlarmPlugin extends Plugin {
             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             getContext().startActivity(intent);
         }
-        call.resolve(buildPermissionStatusObject());
+        JSObject status = buildPermissionStatusObject();
+        emitPermissionsUpdated(status);
+        call.resolve(status);
     }
 
     @PermissionCallback
@@ -141,46 +244,52 @@ public class DayGridAlarmPlugin extends Plugin {
             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             getContext().startActivity(intent);
         }
-        call.resolve(buildPermissionStatusObject());
+        JSObject status = buildPermissionStatusObject();
+        emitPermissionsUpdated(status);
+        call.resolve(status);
     }
 
     private JSObject buildPermissionStatusObject() {
-        boolean notificationsGranted = NotificationManagerCompat.from(getContext()).areNotificationsEnabled();
-        boolean exactGranted = NativeAlarmScheduler.canScheduleExact(getContext());
-        boolean fullScreenGranted = true;
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            NotificationManager nm = (NotificationManager) getContext().getSystemService(Context.NOTIFICATION_SERVICE);
-            fullScreenGranted = nm == null || nm.canUseFullScreenIntent();
-        }
-        boolean overlayGranted = Settings.canDrawOverlays(getContext());
-        boolean overlayBannerEnabled = AlarmStore.isOverlayBannerEnabled(getContext());
-        JSObject ret = new JSObject();
-        ret.put("displayGranted", notificationsGranted);
-        ret.put("exactAlarmGranted", exactGranted);
-        ret.put("fullScreenGranted", fullScreenGranted);
-        ret.put("overlayGranted", overlayGranted);
-        ret.put("overlayBannerEnabled", overlayBannerEnabled);
-        return ret;
+        return getPermissionStatusSnapshot(getContext());
     }
 
     @PluginMethod
     public void requestOverlayPermission(PluginCall call) {
-        if (!Settings.canDrawOverlays(getContext())) {
-            Intent intent = new Intent(
-                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M || Settings.canDrawOverlays(getContext())) {
+            JSObject status = buildPermissionStatusObject();
+            emitPermissionsUpdated(status);
+            call.resolve(status);
+            return;
+        }
+
+        Intent intent = new Intent(
+            Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+            Uri.parse("package:" + getContext().getPackageName())
+        );
+        if (intent.resolveActivity(getContext().getPackageManager()) == null) {
+            intent = new Intent(
+                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
                 Uri.parse("package:" + getContext().getPackageName())
             );
-            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            getContext().startActivity(intent);
         }
-        call.resolve(buildPermissionStatusObject());
+        startActivityForResult(call, intent, "onOverlayPermissionResult");
+    }
+
+    @ActivityCallback
+    private void onOverlayPermissionResult(PluginCall call, ActivityResult result) {
+        if (call == null) return;
+        JSObject status = buildPermissionStatusObject();
+        emitPermissionsUpdated(status);
+        call.resolve(status);
     }
 
     @PluginMethod
     public void setOverlayBannerEnabled(PluginCall call) {
         boolean enabled = call.getBoolean("enabled", true);
         AlarmStore.setOverlayBannerEnabled(getContext(), enabled);
-        call.resolve(buildPermissionStatusObject());
+        JSObject status = buildPermissionStatusObject();
+        emitPermissionsUpdated(status);
+        call.resolve(status);
     }
 
     @PluginMethod

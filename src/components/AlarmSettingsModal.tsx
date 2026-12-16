@@ -926,9 +926,20 @@ export function AlarmSettingsModal({
                 <div className="rounded-2xl border border-slate-200/90 dark:border-slate-800 bg-slate-50/75 dark:bg-[#0D131F] p-4 space-y-2.5">
                   <div className="flex items-center justify-between gap-3">
                     <div className="min-w-0">
-                      <p className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                        Show alarm banner over other apps
-                      </p>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <p className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                          Show alarm banner over other apps
+                        </p>
+                        <span
+                          className={`inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold shrink-0 ${
+                            overlayGranted
+                              ? 'bg-emerald-100 dark:bg-emerald-950/70 text-emerald-700 dark:text-emerald-300 border border-emerald-300/70 dark:border-emerald-700/60'
+                              : 'bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 border border-amber-300/70 dark:border-amber-700/60'
+                          }`}
+                        >
+                          {overlayGranted ? 'Active ✓' : 'Required'}
+                        </span>
+                      </div>
                       <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
                         {overlayGranted
                           ? 'Displays a large floating Stop Alarm / Mark Done banner at the top of the screen while using other apps.'

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Download, X } from 'lucide-react';
+import { AlarmPermissionOnboardingModal } from './components/AlarmPermissionOnboardingModal';
 import { AlarmRingingModal } from './components/AlarmRingingModal';
 import { AlarmSettingsModal, AlarmSettingsTab } from './components/AlarmSettingsModal';
 import { AnalyticsHeader } from './components/AnalyticsHeader';
@@ -40,10 +41,12 @@ import {
   isNativeCapacitorApp,
   registerNativeAlarmListeners,
   requestNativeAlarmPermissions,
+  requestNativeNotificationPermission,
   requestNativeOverlayPermission,
   scheduleNativeTestAlarm,
   setNativeOverlayBannerEnabled,
   stopNativeActiveAlarm,
+  subscribeNativeAlarmPermissions,
   syncCustomRingtoneToNative,
   syncNativeTaskAlarms,
   triggerNativeMilestoneNotification,
@@ -126,8 +129,12 @@ export default function App() {
   const [pushStatusError, setPushStatusError] = useState<string | null>(null);
   const [isSendingTestPush, setIsSendingTestPush] = useState(false);
   const isNativeApp = useMemo(() => isNativeCapacitorApp(), []);
+  const [nativeNotificationsGranted, setNativeNotificationsGranted] = useState(false);
   const [overlayGranted, setOverlayGranted] = useState(false);
   const [overlayBannerEnabled, setOverlayBannerEnabled] = useState(true);
+  const [isAlarmOnboardingOpen, setIsAlarmOnboardingOpen] = useState(false);
+  const onboardingDismissedRef = useRef(false);
+  const hasPromptedNativeNotificationRef = useRef(false);
   const [availableUpdate, setAvailableUpdate] = useState<AppUpdateInfo | null>(null);
   const [updateBannerDismissed, setUpdateBannerDismissed] = useState(false);
   const inAppBrowser = useMemo(() => detectInAppBrowser(), []);
@@ -332,6 +339,7 @@ export default function App() {
             manager.audio.stop();
             setAudioBlocked(false);
             setIsAlarmSettingsOpen(false);
+            setIsAlarmOnboardingOpen(false);
             if (payload.taskId && payload.taskId !== 'test-alarm' && payload.dateKey) {
               focusAndHighlightTask(payload.dateKey, payload.taskId);
             }
@@ -392,28 +400,30 @@ export default function App() {
       handleRingQueryParam();
 
       if (isNativeApp) {
-        if (alarmEnabled) {
-          const perms = await requestNativeAlarmPermissions();
-          setNotificationPermission(perms.displayGranted ? 'granted' : 'denied');
-          setOverlayGranted(perms.overlayGranted);
-          setOverlayBannerEnabled(perms.overlayBannerEnabled);
-          if (perms.displayGranted) {
-            void syncNativeTaskAlarms({
-              loadDay: loadDaySchedule,
-              activeDateKey: dateKeyRef.current,
-              activeRows: rowsRef.current,
-              alarmEnabled: manager.enabled,
-              leadMinutes: manager.leadMinutes as LeadMinutesOption,
-              ringAtExactStart: manager.ringAtExactStart,
-              ringtoneId: manager.ringtoneId,
-              volume: alarmVolume,
-            });
-          }
-        } else {
-          const perms = await getNativeAlarmPermissionStatus();
-          setNotificationPermission(perms.displayGranted ? 'granted' : 'default');
-          setOverlayGranted(perms.overlayGranted);
-          setOverlayBannerEnabled(perms.overlayBannerEnabled);
+        const perms = await getNativeAlarmPermissionStatus();
+        setNativeNotificationsGranted(perms.notificationsGranted);
+        setOverlayGranted(perms.overlayGranted);
+        setOverlayBannerEnabled(perms.overlayBannerEnabled);
+        setNotificationPermission(perms.notificationsGranted ? 'granted' : 'default');
+
+        if (
+          (!perms.notificationsGranted || !perms.overlayGranted) &&
+          !onboardingDismissedRef.current
+        ) {
+          setIsAlarmOnboardingOpen(true);
+        }
+
+        if (alarmEnabled && perms.notificationsGranted) {
+          void syncNativeTaskAlarms({
+            loadDay: loadDaySchedule,
+            activeDateKey: dateKeyRef.current,
+            activeRows: rowsRef.current,
+            alarmEnabled: manager.enabled,
+            leadMinutes: manager.leadMinutes as LeadMinutesOption,
+            ringAtExactStart: manager.ringAtExactStart,
+            ringtoneId: manager.ringtoneId,
+            volume: alarmVolume,
+          });
         }
         return;
       }
@@ -616,28 +626,41 @@ export default function App() {
     };
   }, [isNativeApp]);
 
+  // Subscribe to shared live native alarm permissions (updated on resume, visibilitychange, and plugin calls)
+  useEffect(() => {
+    if (!isNativeApp) return undefined;
+    return subscribeNativeAlarmPermissions((perms) => {
+      setNativeNotificationsGranted(perms.notificationsGranted);
+      setOverlayGranted(perms.overlayGranted);
+      setOverlayBannerEnabled(perms.overlayBannerEnabled);
+      setNotificationPermission(
+        perms.notificationsGranted
+          ? 'granted'
+          : hasPromptedNativeNotificationRef.current
+            ? 'denied'
+            : 'default'
+      );
+    });
+  }, [isNativeApp]);
+
   // Refresh permission state whenever settings open or app regains focus
   useEffect(() => {
     const refreshPermissions = () => {
       if (isNativeApp) {
-        void getNativeAlarmPermissionStatus().then((perms) => {
-          setNotificationPermission(perms.displayGranted ? 'granted' : 'denied');
-          setOverlayGranted(perms.overlayGranted);
-          setOverlayBannerEnabled(perms.overlayBannerEnabled);
-        });
+        void getNativeAlarmPermissionStatus();
       } else {
         setNotificationPermission(getNotificationPermission());
       }
     };
 
-    if (isAlarmSettingsOpen) {
+    if (isAlarmSettingsOpen || isAlarmOnboardingOpen) {
       refreshPermissions();
       setNowMs(Date.now());
       window.addEventListener('focus', refreshPermissions);
       return () => window.removeEventListener('focus', refreshPermissions);
     }
     return undefined;
-  }, [isAlarmSettingsOpen, isNativeApp]);
+  }, [isAlarmOnboardingOpen, isAlarmSettingsOpen, isNativeApp]);
 
   // Sync dark mode class on <html>
   useEffect(() => {
@@ -889,9 +912,13 @@ export default function App() {
     await managerRef.current?.audio.unlock();
 
     if (isNativeApp) {
+      hasPromptedNativeNotificationRef.current = true;
       const perms = await requestNativeAlarmPermissions({ promptExactAlarmSettings: true });
-      setNotificationPermission(perms.displayGranted ? 'granted' : 'denied');
-      if (perms.displayGranted) {
+      setNativeNotificationsGranted(perms.notificationsGranted);
+      setOverlayGranted(perms.overlayGranted);
+      setOverlayBannerEnabled(perms.overlayBannerEnabled);
+      setNotificationPermission(perms.notificationsGranted ? 'granted' : 'denied');
+      if (perms.notificationsGranted) {
         const res = await syncNativeTaskAlarms({
           loadDay: loadDaySchedule,
           activeDateKey: dateKeyRef.current,
@@ -959,6 +986,50 @@ export default function App() {
     ringAtExactStart,
     showToast,
   ]);
+
+  const handleRequestOnboardingNotifications = useCallback(async () => {
+    await managerRef.current?.audio.unlock();
+    hasPromptedNativeNotificationRef.current = true;
+    const perms = await requestNativeNotificationPermission();
+    setNativeNotificationsGranted(perms.notificationsGranted);
+    setOverlayGranted(perms.overlayGranted);
+    setOverlayBannerEnabled(perms.overlayBannerEnabled);
+    setNotificationPermission(perms.notificationsGranted ? 'granted' : 'denied');
+    if (perms.notificationsGranted && alarmEnabled) {
+      void syncNativeTaskAlarms({
+        loadDay: loadDaySchedule,
+        activeDateKey: dateKeyRef.current,
+        activeRows: rowsRef.current,
+        alarmEnabled: true,
+        leadMinutes,
+        ringAtExactStart,
+        ringtoneId: activeRingtoneId,
+        volume: alarmVolume,
+      });
+    }
+  }, [activeRingtoneId, alarmEnabled, alarmVolume, leadMinutes, ringAtExactStart]);
+
+  const handleDismissOnboarding = useCallback(() => {
+    onboardingDismissedRef.current = true;
+    setIsAlarmOnboardingOpen(false);
+  }, []);
+
+  const handleCompleteOnboarding = useCallback(() => {
+    onboardingDismissedRef.current = true;
+    setIsAlarmOnboardingOpen(false);
+    if (alarmEnabled) {
+      void syncNativeTaskAlarms({
+        loadDay: loadDaySchedule,
+        activeDateKey: dateKeyRef.current,
+        activeRows: rowsRef.current,
+        alarmEnabled: true,
+        leadMinutes,
+        ringAtExactStart,
+        ringtoneId: activeRingtoneId,
+        volume: alarmVolume,
+      });
+    }
+  }, [activeRingtoneId, alarmEnabled, alarmVolume, leadMinutes, ringAtExactStart]);
 
   const handleRequestOverlayPermission = useCallback(async () => {
     const res = await requestNativeOverlayPermission();
@@ -1038,8 +1109,12 @@ export default function App() {
     if (isNativeApp) {
       if (!alarmEnabled) {
         await manager.audio.unlock();
+        hasPromptedNativeNotificationRef.current = true;
         const perms = await requestNativeAlarmPermissions({ promptExactAlarmSettings: true });
-        setNotificationPermission(perms.displayGranted ? 'granted' : 'denied');
+        setNativeNotificationsGranted(perms.notificationsGranted);
+        setOverlayGranted(perms.overlayGranted);
+        setOverlayBannerEnabled(perms.overlayBannerEnabled);
+        setNotificationPermission(perms.notificationsGranted ? 'granted' : 'denied');
         await manager.setConfig({ enabled: true });
         setAlarmEnabled(true);
 
@@ -1621,6 +1696,19 @@ export default function App() {
         onCopyYesterday={handleCopyYesterday}
         onClearFilters={handleClearFilters}
       />
+
+      {/* First-Launch Native Android Alarm Permission Onboarding Modal */}
+      {isNativeApp && (
+        <AlarmPermissionOnboardingModal
+          isOpen={isAlarmOnboardingOpen}
+          notificationsGranted={nativeNotificationsGranted}
+          overlayGranted={overlayGranted}
+          onRequestNotifications={handleRequestOnboardingNotifications}
+          onRequestOverlay={handleRequestOverlayPermission}
+          onDismiss={handleDismissOnboarding}
+          onComplete={handleCompleteOnboarding}
+        />
+      )}
 
       {/* High-Visibility Ringing Alarm Modal */}
       <AlarmRingingModal

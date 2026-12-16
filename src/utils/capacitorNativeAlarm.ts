@@ -45,37 +45,23 @@ export interface NativeActiveAlarmEvent {
   isTest: boolean;
 }
 
+export interface NativeAlarmPermissionStatus {
+  notificationsGranted: boolean;
+  displayGranted: boolean;
+  exactAlarmGranted: boolean;
+  fullScreenGranted: boolean;
+  overlayGranted: boolean;
+  overlayBannerEnabled: boolean;
+}
+
 interface DayGridAlarmPluginInterface {
-  getPermissionStatus(): Promise<{
-    displayGranted: boolean;
-    exactAlarmGranted: boolean;
-    fullScreenGranted: boolean;
-    overlayGranted: boolean;
-    overlayBannerEnabled: boolean;
-  }>;
+  getPermissionStatus(): Promise<NativeAlarmPermissionStatus>;
+  requestNotificationPermission(): Promise<NativeAlarmPermissionStatus>;
   requestAlarmPermissions(options?: {
     promptExactAlarmSettings?: boolean;
-  }): Promise<{
-    displayGranted: boolean;
-    exactAlarmGranted: boolean;
-    fullScreenGranted: boolean;
-    overlayGranted: boolean;
-    overlayBannerEnabled: boolean;
-  }>;
-  requestOverlayPermission(): Promise<{
-    displayGranted: boolean;
-    exactAlarmGranted: boolean;
-    fullScreenGranted: boolean;
-    overlayGranted: boolean;
-    overlayBannerEnabled: boolean;
-  }>;
-  setOverlayBannerEnabled(options: { enabled: boolean }): Promise<{
-    displayGranted: boolean;
-    exactAlarmGranted: boolean;
-    fullScreenGranted: boolean;
-    overlayGranted: boolean;
-    overlayBannerEnabled: boolean;
-  }>;
+  }): Promise<NativeAlarmPermissionStatus>;
+  requestOverlayPermission(): Promise<NativeAlarmPermissionStatus>;
+  setOverlayBannerEnabled(options: { enabled: boolean }): Promise<NativeAlarmPermissionStatus>;
   syncAlarms(options: {
     alarmEnabled: boolean;
     ringtoneId: string;
@@ -126,6 +112,10 @@ interface DayGridAlarmPluginInterface {
   addListener(
     eventName: 'nativeAppResumed',
     listenerFunc: () => void
+  ): Promise<PluginListenerHandle>;
+  addListener(
+    eventName: 'alarmPermissionsUpdated',
+    listenerFunc: (payload: Partial<NativeAlarmPermissionStatus>) => void
   ): Promise<PluginListenerHandle>;
 }
 
@@ -222,115 +212,205 @@ async function clearLegacyLocalNotificationsOnce(): Promise<void> {
   }
 }
 
-export async function getNativeAlarmPermissionStatus(): Promise<{
-  displayGranted: boolean;
-  exactAlarmGranted: boolean;
-  fullScreenGranted: boolean;
-  overlayGranted: boolean;
-  overlayBannerEnabled: boolean;
-}> {
+const EMPTY_PERMISSION_STATUS: NativeAlarmPermissionStatus = {
+  notificationsGranted: false,
+  displayGranted: false,
+  exactAlarmGranted: false,
+  fullScreenGranted: false,
+  overlayGranted: false,
+  overlayBannerEnabled: true,
+};
+
+let sharedPermissionStatus: NativeAlarmPermissionStatus = { ...EMPTY_PERMISSION_STATUS };
+let hasLoadedPermissionStatus = false;
+const permissionSubscribers = new Set<(status: NativeAlarmPermissionStatus) => void>();
+let teardownSharedPermissionWatchers: (() => void) | null = null;
+
+function normalizePermissionStatus(
+  raw?: Partial<NativeAlarmPermissionStatus> | null
+): NativeAlarmPermissionStatus {
+  const notificationsGranted = Boolean(raw?.notificationsGranted ?? raw?.displayGranted);
+  return {
+    notificationsGranted,
+    displayGranted: Boolean(raw?.displayGranted ?? notificationsGranted),
+    exactAlarmGranted: Boolean(raw?.exactAlarmGranted),
+    fullScreenGranted: Boolean(raw?.fullScreenGranted),
+    overlayGranted: Boolean(raw?.overlayGranted),
+    overlayBannerEnabled:
+      typeof raw?.overlayBannerEnabled === 'boolean' ? raw.overlayBannerEnabled : true,
+  };
+}
+
+function publishPermissionStatus(
+  raw?: Partial<NativeAlarmPermissionStatus> | null
+): NativeAlarmPermissionStatus {
+  const normalized = normalizePermissionStatus(raw);
+  sharedPermissionStatus = normalized;
+  hasLoadedPermissionStatus = true;
+  for (const listener of permissionSubscribers) {
+    listener(normalized);
+  }
+  return normalized;
+}
+
+export function getCachedNativeAlarmPermissionStatus(): NativeAlarmPermissionStatus {
+  return sharedPermissionStatus;
+}
+
+function ensureSharedPermissionWatchers(): void {
+  if (teardownSharedPermissionWatchers || !isNativeAndroidApp()) return;
+
+  const handles: PluginListenerHandle[] = [];
+  let disposed = false;
+
+  const refreshLive = () => {
+    void getNativeAlarmPermissionStatus();
+  };
+
+  const handleVisibility = () => {
+    if (document.visibilityState === 'visible') {
+      refreshLive();
+    }
+  };
+
+  const handleWindowPermissionsUpdated = (event: Event) => {
+    const custom = event as CustomEvent<Partial<NativeAlarmPermissionStatus>> &
+      Partial<NativeAlarmPermissionStatus>;
+    const payload =
+      custom.detail && typeof custom.detail === 'object' ? custom.detail : custom;
+    if (
+      typeof payload.notificationsGranted === 'boolean' ||
+      typeof payload.displayGranted === 'boolean' ||
+      typeof payload.overlayGranted === 'boolean'
+    ) {
+      publishPermissionStatus(payload);
+    } else {
+      refreshLive();
+    }
+  };
+
+  document.addEventListener('visibilitychange', handleVisibility);
+  window.addEventListener('focus', refreshLive);
+  window.addEventListener('alarmPermissionsUpdated', handleWindowPermissionsUpdated);
+
+  void DayGridAlarm.addListener('alarmPermissionsUpdated', (payload) => {
+    publishPermissionStatus(payload);
+  })
+    .then((handle) => {
+      if (disposed) {
+        void handle.remove().catch(() => undefined);
+      } else {
+        handles.push(handle);
+      }
+    })
+    .catch(() => undefined);
+
+  void DayGridAlarm.addListener('nativeAppResumed', () => {
+    refreshLive();
+  })
+    .then((handle) => {
+      if (disposed) {
+        void handle.remove().catch(() => undefined);
+      } else {
+        handles.push(handle);
+      }
+    })
+    .catch(() => undefined);
+
+  teardownSharedPermissionWatchers = () => {
+    disposed = true;
+    document.removeEventListener('visibilitychange', handleVisibility);
+    window.removeEventListener('focus', refreshLive);
+    window.removeEventListener('alarmPermissionsUpdated', handleWindowPermissionsUpdated);
+    for (const handle of handles) {
+      void handle.remove().catch(() => undefined);
+    }
+    teardownSharedPermissionWatchers = null;
+  };
+}
+
+export function subscribeNativeAlarmPermissions(
+  listener: (status: NativeAlarmPermissionStatus) => void
+): () => void {
   if (!isNativeAndroidApp()) {
-    return {
-      displayGranted: false,
-      exactAlarmGranted: false,
-      fullScreenGranted: false,
-      overlayGranted: false,
-      overlayBannerEnabled: false,
-    };
+    return () => {};
+  }
+  permissionSubscribers.add(listener);
+  ensureSharedPermissionWatchers();
+  if (hasLoadedPermissionStatus) {
+    listener(sharedPermissionStatus);
+  }
+  return () => {
+    permissionSubscribers.delete(listener);
+    if (permissionSubscribers.size === 0 && teardownSharedPermissionWatchers) {
+      teardownSharedPermissionWatchers();
+    }
+  };
+}
+
+export async function getNativeAlarmPermissionStatus(): Promise<NativeAlarmPermissionStatus> {
+  if (!isNativeAndroidApp()) {
+    return { ...EMPTY_PERMISSION_STATUS, overlayBannerEnabled: false };
   }
   try {
     const res = await DayGridAlarm.getPermissionStatus();
-    return {
-      displayGranted: Boolean(res.displayGranted),
-      exactAlarmGranted: Boolean(res.exactAlarmGranted),
-      fullScreenGranted: Boolean(res.fullScreenGranted),
-      overlayGranted: Boolean(res.overlayGranted),
-      overlayBannerEnabled: Boolean(res.overlayBannerEnabled),
-    };
+    return publishPermissionStatus(res);
   } catch {
-    return {
-      displayGranted: false,
-      exactAlarmGranted: false,
-      fullScreenGranted: false,
-      overlayGranted: false,
-      overlayBannerEnabled: false,
-    };
+    return { ...sharedPermissionStatus };
+  }
+}
+
+export async function requestNativeNotificationPermission(): Promise<NativeAlarmPermissionStatus> {
+  if (!isNativeAndroidApp()) {
+    return { ...EMPTY_PERMISSION_STATUS, overlayBannerEnabled: false };
+  }
+  try {
+    const res = await DayGridAlarm.requestNotificationPermission();
+    return publishPermissionStatus(res);
+  } catch {
+    return { ...sharedPermissionStatus };
   }
 }
 
 export async function requestNativeAlarmPermissions(options?: {
   promptExactAlarmSettings?: boolean;
-}): Promise<{
-  displayGranted: boolean;
-  exactAlarmGranted: boolean;
-  fullScreenGranted: boolean;
-  overlayGranted: boolean;
-  overlayBannerEnabled: boolean;
-}> {
+}): Promise<NativeAlarmPermissionStatus> {
   if (!isNativeAndroidApp()) {
-    return {
-      displayGranted: false,
-      exactAlarmGranted: false,
-      fullScreenGranted: false,
-      overlayGranted: false,
-      overlayBannerEnabled: false,
-    };
+    return { ...EMPTY_PERMISSION_STATUS, overlayBannerEnabled: false };
   }
   try {
     const res = await DayGridAlarm.requestAlarmPermissions({
       promptExactAlarmSettings: Boolean(options?.promptExactAlarmSettings),
     });
-    return {
-      displayGranted: Boolean(res.displayGranted),
-      exactAlarmGranted: Boolean(res.exactAlarmGranted),
-      fullScreenGranted: Boolean(res.fullScreenGranted),
-      overlayGranted: Boolean(res.overlayGranted),
-      overlayBannerEnabled: Boolean(res.overlayBannerEnabled),
-    };
+    return publishPermissionStatus(res);
   } catch {
-    return {
-      displayGranted: false,
-      exactAlarmGranted: false,
-      fullScreenGranted: false,
-      overlayGranted: false,
-      overlayBannerEnabled: false,
-    };
+    return { ...sharedPermissionStatus };
   }
 }
 
-export async function requestNativeOverlayPermission(): Promise<{
-  overlayGranted: boolean;
-  overlayBannerEnabled: boolean;
-}> {
+export async function requestNativeOverlayPermission(): Promise<NativeAlarmPermissionStatus> {
   if (!isNativeAndroidApp()) {
-    return { overlayGranted: false, overlayBannerEnabled: false };
+    return { ...EMPTY_PERMISSION_STATUS, overlayBannerEnabled: false };
   }
   try {
     const res = await DayGridAlarm.requestOverlayPermission();
-    return {
-      overlayGranted: Boolean(res.overlayGranted),
-      overlayBannerEnabled: Boolean(res.overlayBannerEnabled),
-    };
+    return publishPermissionStatus(res);
   } catch {
-    return { overlayGranted: false, overlayBannerEnabled: false };
+    return { ...sharedPermissionStatus };
   }
 }
 
-export async function setNativeOverlayBannerEnabled(enabled: boolean): Promise<{
-  overlayGranted: boolean;
-  overlayBannerEnabled: boolean;
-}> {
+export async function setNativeOverlayBannerEnabled(
+  enabled: boolean
+): Promise<NativeAlarmPermissionStatus> {
   if (!isNativeAndroidApp()) {
-    return { overlayGranted: false, overlayBannerEnabled: false };
+    return { ...EMPTY_PERMISSION_STATUS, overlayBannerEnabled: false };
   }
   try {
     const res = await DayGridAlarm.setOverlayBannerEnabled({ enabled });
-    return {
-      overlayGranted: Boolean(res.overlayGranted),
-      overlayBannerEnabled: Boolean(res.overlayBannerEnabled),
-    };
+    return publishPermissionStatus(res);
   } catch {
-    return { overlayGranted: false, overlayBannerEnabled: false };
+    return { ...sharedPermissionStatus };
   }
 }
 

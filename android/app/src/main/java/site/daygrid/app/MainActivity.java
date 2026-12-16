@@ -7,6 +7,7 @@ import android.os.Bundle;
 import android.view.WindowManager;
 import androidx.activity.EdgeToEdge;
 import com.getcapacitor.BridgeActivity;
+import com.getcapacitor.JSObject;
 import org.json.JSONObject;
 import site.daygrid.app.alarms.AlarmForegroundService;
 import site.daygrid.app.alarms.AlarmReceiver;
@@ -32,6 +33,16 @@ public class MainActivity extends BridgeActivity {
         setIntent(intent);
         handleAlarmIntent(intent);
         handleMilestoneIntent(intent);
+    }
+
+    @Override
+    public void onResume() {
+        super.onResume();
+        JSObject permissions = DayGridAlarmPlugin.getPermissionStatusSnapshot(this);
+        if (getBridge() != null) {
+            getBridge().triggerWindowJSEvent("alarmPermissionsUpdated", permissions.toString());
+        }
+        DayGridAlarmPlugin.emitPermissionsUpdated(permissions);
     }
 
     private void handleMilestoneIntent(Intent intent) {
